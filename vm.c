@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <ctype.h>
 
+static void die(const char *s);
+
 typedef enum { TK_ID, TK_NUM, TK_STR, TK_SYM, TK_EOF } TokKind;
 typedef struct { TokKind k; long long n; char s[200]; } Tok;
 
@@ -58,6 +60,7 @@ static void lex(void) {
       if ((c == '=' || c == '!' || c == '<' || c == '>') && i < slen && src[i] == '=') { t.s[1] = '='; i++; }
       if ((c == '&' || c == '|') && i < slen && src[i] == c) { t.s[1] = c; i++; }
     }
+    if (nt >= 20000) die("too many tokens");
     toks[nt++] = t;
   }
   Tok e; memset(&e, 0, sizeof(e)); e.k = TK_EOF; toks[nt++] = e;
@@ -88,7 +91,7 @@ struct Node {
 static Node *newnode(NodeKind k) {
   Node *p = calloc(1, sizeof(Node)); p->k = k; return p;
 }
-static void addkid(Node *p, Node *k) { if (p->nkids < 512) p->kids[p->nkids++] = k; }
+static void addkid(Node *p, Node *k) { if (p->nkids >= 512) die("too many child nodes"); p->kids[p->nkids++] = k; }
 
 static Node *expr(void);
 
@@ -215,18 +218,22 @@ char *funcnames[256];
 static int nconst;
 
 static int nameidx(const char *s) {
+  if (nnames >= 4096) die("too many names");
   for (int i = 0; i < nnames; i++) if (!strcmp(names[i], s)) return i;
   names[nnames] = strdup(s); return nnames++;
 }
 static int constidx(Value v) {
+  if (nconst >= 4096) die("too many constants");
   for (int i = 0; i < nconst; i++) {
     if (v.k == V_INT && consts[i].k == V_INT && consts[i].i == v.i) return i;
     if (v.k == V_STR && consts[i].k == V_STR && !strcmp(consts[i].s, v.s)) return i;
   }
   consts[nconst] = v; return nconst++;
 }
-static void emit(Func *f, int op, int a) { f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = 0; f->n++; }
-static void emit2(Func *f, int op, int a, int b) { f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = b; f->n++; }
+static void emit(Func *f, int op, int a) {
+  if (f->n >= 8192) die("function too large"); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = 0; f->n++; }
+static void emit2(Func *f, int op, int a, int b) {
+  if (f->n >= 8192) die("function too large"); f->code[f->n].op = op; f->code[f->n].a = a; f->code[f->n].b = b; f->n++; }
 static int emitj(Func *f, int op) { emit(f, op, 0); return f->n - 1; }
 static void patch(Func *f, int at, int to) { f->code[at].a = to; }
 
@@ -345,10 +352,12 @@ static void builtin_print(Value v, int nl) {
 static void runfunc(int idx, int argc, Value *args) {
   if (idx < 0 || idx >= nfunc) die("bad function index");
   Func *f = &funcs[idx];
+  if (nf >= 128) die("call depth exceeded");
   Frame *fr = &frames[nf++];
   fr->f = f; fr->ip = 0; fr->base = sp; sp += 512;
   for (int i = 0; i < argc; i++) push(args[i]);
   int locals[512]; int nlocals = 0;
+  if (f->nparams > 512) die("too many parameters");
   for (int i = 0; i < f->nparams && i < 64; i++) { locals[nlocals] = nameidx(f->params[i]); stack[fr->base + nlocals] = i < argc ? args[i] : mkint(0); nlocals++; }
   while (1) {
     Ins in = f->code[fr->ip++];
@@ -363,7 +372,7 @@ static void runfunc(int idx, int argc, Value *args) {
       case OP_STORE: {
         int found = 0;
         for (int i = 0; i < nlocals; i++) if (locals[i] == in.a) { stack[fr->base + i] = pop(); found = 1; break; }
-        if (!found) { locals[nlocals++] = in.a; stack[fr->base + nlocals - 1] = pop(); }
+        if (!found) { if (nlocals >= 512) die("too many locals"); locals[nlocals++] = in.a; stack[fr->base + nlocals - 1] = pop(); }
         break;
       }
       case OP_ADD: { long long b = asint(pop()), a = asint(pop()); push(mkint(a + b)); break; }
@@ -391,6 +400,7 @@ static void runfunc(int idx, int argc, Value *args) {
       case OP_PRINTLN: builtin_print(pop(), 1); break;
       case OP_PRINTINT: builtin_print(pop(), 0); break;
       case OP_ITSTART: {
+        if (nit >= 256) die("too many iterators");
         long long hi = asint(pop()), lo = asint(pop());
         itlo[nit] = (int)lo; ithi[nit] = (int)hi; itidx[nit] = (int)lo; push(mkint(nit)); nit++;
         break;

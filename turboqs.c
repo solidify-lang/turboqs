@@ -54,6 +54,7 @@ static void lex(void) {
     } else {
       t.k = TSYM; t.s[0] = c; t.s[1] = 0; i++;
     }
+    if (nt >= 10000) { fprintf(stderr, "turboQS: too many tokens\n"); exit(1); }
     toks[nt++] = t;
   }
   Tok e; memset(&e, 0, sizeof(e)); e.k = TEOF; toks[nt++] = e;
@@ -74,6 +75,7 @@ static char strings[4096]; static int nstr;
 static int newstr(const char *s) {
   int at = nstr;
   int len = strlen(s);
+  if (nstr + len + 1 > 4096) { fprintf(stderr, "turboQS: string pool full\n"); exit(1); }
   memcpy(strings + nstr, s, len); nstr += len;
   strings[nstr++] = 0;
   return at;
@@ -175,8 +177,6 @@ static unsigned char code[16384];
 static int nc;
 static int patchPos[256], patchStr[256], patchLea[256], npatch;
 
-static void rex(unsigned char *b, int *p, int w) { u8(b, p, (unsigned char)(0x48 | (w ? 0 : 0))); }
-
 static void emit_code(int mac) {
   nc = 0;
   u8(code, &nc, 0x55);
@@ -188,6 +188,7 @@ static void emit_code(int mac) {
   for (int i = 0; i < nir; i++) {
     Ir *q = &ir[i];
     int off = -8 * (q->z + 1);
+    if (nc + 32 >= 16384) { fprintf(stderr, "turboQS: code full\n"); exit(1); }
     if (q->op == IR_CONST) {
       u8(code, &nc, 0x48); u8(code, &nc, 0xb8); u64(code, &nc, (uint64_t)q->a);
       u8(code, &nc, 0x48); u8(code, &nc, 0x89); u8(code, &nc, 0x45); u8(code, &nc, (unsigned char)off);
@@ -203,6 +204,7 @@ static void emit_code(int mac) {
       else { u8(code, &nc, 0x48); u8(code, &nc, 0x0f); u8(code, &nc, 0xaf); u8(code, &nc, 0xc1); }
       u8(code, &nc, 0x48); u8(code, &nc, 0x89); u8(code, &nc, 0x45); u8(code, &nc, (unsigned char)off);
     } else if (q->op == IR_WRITE && mac) {
+      if (nc + 32 >= 16384 || npatch >= 256) { fprintf(stderr, "turboQS: code full\n"); exit(1); }
           long long sv = ir[q->x].a;
       int so = (int)(sv & 0x7fffffff);
 
