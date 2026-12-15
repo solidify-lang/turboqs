@@ -73,3 +73,23 @@ The pipeline is:
 Validated with `pefile` and `llvm-objdump`: the output is `MS PE32+ executable (console) x86-64` with correctly parsed imports, entry point, and section table.
 
 Currently supported: integer and string literals, `let`, arithmetic and comparisons, `if`/`else`, `while`, recursion and function calls, `$print`, `$println`, and `print_int`. `for i in lo..hi` is rejected with a clear diagnostic in this backend.
+
+## Register-based VM (`rvm.c`)
+
+`rvm` is a register-machine version of the bytecode VM. Instead of pushing and popping a value stack, every instruction works directly on 32 virtual registers with three-address operands (`dst = src1 op src2`), a dedicated return register, and argument registers packed into the call instruction so calls never clobber live caller registers.
+
+```sh
+cc -O2 -o rvm rvm.c
+./rvm fib.sld
+./rvm fizz.sld
+```
+
+Measured on `bench.sld` (recursive `fib(27)`):
+
+| Engine | Time |
+| --- | --- |
+| Stack VM (`turboqs_vm`) | 213 ms user |
+| Register VM (`rvm`) | 137 ms user |
+| C (`clang -O3`, for reference) | 12 ms user |
+
+The register VM is about 1.5x faster than our stack VM. It is not faster than optimized C: C compiles the same recursion to native register code with no instruction dispatch at all, which remains the ceiling for any interpreter.

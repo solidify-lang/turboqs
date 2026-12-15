@@ -1,0 +1,415 @@
+#include <inttypes.h>
+#define main vm_interpreter_main_unused
+#include "vm.c"
+#undef main
+
+#define NREGS 32
+
+enum {
+  R_MOV = 1, R_MOVI, R_STR, R_ADD, R_SUB, R_MUL, R_DIV, R_MOD,
+  R_EQ, R_NE, R_LT, R_LE, R_GT, R_GE,
+  R_BAND, R_BOR, R_BXOR, R_SHL, R_SHR,
+  R_NEG, R_NOT, R_BNOT,
+  R_JMP, R_JZ, R_JNZ,
+  R_CALL, R_RET, R_HALT,
+  R_PRINT, R_PRINTLN, R_PRINTINT,
+  R_ITSTART, R_ITNEXT,
+  R_LOADG, R_STOREG
+};
+
+typedef struct { uint8_t op, a, b, c; uint32_t x; int64_t imm; } RIns;
+typedef struct { RIns code[16384]; int n; char *name; int argc; } RFunc;
+
+static RFunc rf[256];
+static int nrf;
+static char *rnames[512];
+static int nrnames;
+static char *rstr[512];
+static int nrstr;
+static int64_t globals[256];
+static int nglobals;
+
+typedef struct { char *name; int reg; int global; } RBind;
+static RBind rb[512];
+static int nrb;
+static int nextReg;
+static int curFn;
+static int breakPatch[8192], nBreak, contPatch[8192], nCont;
+
+static void rdie(const char *s) { fprintf(stderr, "rvm: %s\n", s); exit(1); }
+static int rname(const char *s) {
+  for (int i = 0; i < nrnames; i++) if (!strcmp(rnames[i], s)) return i;
+  if (nrnames >= 512) rdie("too many names");
+  rnames[nrnames] = strdup(s);
+  return nrnames++;
+}
+static int rstridx(const char *s) {
+  for (int i = 0; i < nrstr; i++) if (!strcmp(rstr[i], s)) return i;
+  if (nrstr >= 512) rdie("too many strings");
+  rstr[nrstr] = strdup(s);
+  return nrstr++;
+}
+static int newreg(void) {
+  if (nextReg >= NREGS) rdie("register pressure: spill not implemented");
+  return nextReg++;
+}
+static int findbind(const char *name) {
+  for (int i = nrb - 1; i >= 0; i--) if (!strcmp(rb[i].name, name)) return i;
+  return -1;
+}
+static int bindreg(const char *name, int reg) {
+  if (nrb >= 512) rdie("too many bindings");
+  rb[nrb].name = strdup(name);
+  rb[nrb].reg = reg;
+  rb[nrb].global = 0;
+  return nrb++;
+}
+static void rem(int op, int a, int b, int c, uint32_t x, int64_t imm) {
+  RFunc *f = &rf[curFn];
+  if (f->n >= 16384) rdie("function too large");
+  RIns *p = &f->code[f->n++];
+  p->op = op; p->a = a; p->b = b; p->c = c; p->x = x; p->imm = imm;
+}
+static int remj(int op, int a) { rem(op, a, 0, 0, 0, 0); return rf[curFn].n - 1; }
+static void rpatch(int at, int target) { rf[curFn].code[at].x = (uint32_t)target; }
+
+static int rexpr(Node *);
+
+static int globalFor(const char *name) {
+  int bi = findbind(name);
+  if (bi >= 0 && rb[bi].global) return rb[bi].reg;
+  for (int i = 0; i < nglobals; i++) if (!strcmp(rnames[i], name)) return i;
+  int g = nglobals++;
+  rname(name);
+  bindreg(name, g);
+  rb[nrb - 1].global = 1;
+  return g;
+}
+
+static int revalName(const char *name) {
+  int bi = findbind(name);
+  if (bi >= 0) {
+    if (rb[bi].global) { int r = newreg(); rem(R_LOADG, r, 0, 0, (uint32_t)rb[bi].reg, 0); return r; }
+    return rb[bi].reg;
+  }
+  for (int i = 0; i < nglobals; i++) if (!strcmp(rnames[i], name)) {
+    int r = newreg(); rem(R_LOADG, r, 0, 0, (uint32_t)i, 0); return r;
+  }
+  int r = newreg(); rem(R_MOVI, r, 0, 0, 0, 0); return r;
+}
+
+static void __attribute__((unused)) rstoreName(const char *name, int src) {
+  int bi = findbind(name);
+  if (bi >= 0) {
+    if (rb[bi].global) rem(R_STOREG, src, 0, 0, (uint32_t)rb[bi].reg, 0);
+    else rem(R_MOV, rb[bi].reg, src, 0, 0, 0);
+    return;
+  }
+  int g = globalFor(name);
+  rem(R_STOREG, src, 0, 0, (uint32_t)g, 0);
+}
+
+static int rbinop(const char *s) {
+  if (!strcmp(s, "+")) return R_ADD;
+  if (!strcmp(s, "-")) return R_SUB;
+  if (!strcmp(s, "*")) return R_MUL;
+  if (!strcmp(s, "/")) return R_DIV;
+  if (!strcmp(s, "%")) return R_MOD;
+  if (!strcmp(s, "==")) return R_EQ;
+  if (!strcmp(s, "!=")) return R_NE;
+  if (!strcmp(s, "<")) return R_LT;
+  if (!strcmp(s, "<=")) return R_LE;
+  if (!strcmp(s, ">")) return R_GT;
+  if (!strcmp(s, ">=")) return R_GE;
+  if (!strcmp(s, "&")) return R_BAND;
+  if (!strcmp(s, "|")) return R_BOR;
+  if (!strcmp(s, "^")) return R_BXOR;
+  if (!strcmp(s, "<<")) return R_SHL;
+  if (!strcmp(s, ">>")) return R_SHR;
+  return 0;
+}
+
+static int rexpr(Node *n) {
+  if (!n) { int r = newreg(); rem(R_MOVI, r, 0, 0, 0, 0); return r; }
+  switch (n->k) {
+    case N_NUM: { int r = newreg(); rem(R_MOVI, r, 0, 0, 0, n->n); return r; }
+    case N_STR: { int r = newreg(); rem(R_STR, r, 0, 0, (uint32_t)rstridx(n->s), 0); return r; }
+    case N_VAR: return revalName(n->s);
+    case N_UN: {
+      int v = rexpr(n->a);
+      int r = newreg();
+      if (!strcmp(n->s, "-")) rem(R_NEG, r, v, 0, 0, 0);
+      else if (!strcmp(n->s, "not")) rem(R_NOT, r, v, 0, 0, 0);
+      else rem(R_BNOT, r, v, 0, 0, 0);
+      return r;
+    }
+    case N_BIN: {
+      if (!strcmp(n->s, "and")) {
+        int out = newreg();
+        int l = rexpr(n->a);
+        int j = remj(R_JZ, l);
+        int rr = rexpr(n->b);
+        rem(R_MOV, out, rr, 0, 0, 0);
+        int end = remj(R_JMP, 0);
+        rpatch(j, rf[curFn].n);
+        rem(R_MOVI, out, 0, 0, 0, 0);
+        rpatch(end, rf[curFn].n);
+        return out;
+      }
+      if (!strcmp(n->s, "or")) {
+        int out = newreg();
+        int l = rexpr(n->a);
+        int j = remj(R_JNZ, l);
+        int rr = rexpr(n->b);
+        rem(R_MOV, out, rr, 0, 0, 0);
+        int end = remj(R_JMP, 0);
+        rpatch(j, rf[curFn].n);
+        rem(R_MOVI, out, 0, 0, 0, 1);
+        rpatch(end, rf[curFn].n);
+        return out;
+      }
+      if (!strcmp(n->s, "..")) {
+        rdie("rvm: range value outside for-loop is not supported");
+      }
+      int op = rbinop(n->s);
+      if (!op) rdie("bad operator");
+      int l = rexpr(n->a), rgt = rexpr(n->b);
+      int out = newreg();
+      rem(op, out, l, rgt, 0, 0);
+      return out;
+    }
+    case N_CALL: {
+      const char *nm = n->s;
+      if (!strcmp(nm, "$print") || !strcmp(nm, "print")) {
+        int v = rexpr(n->kids[0]); rem(R_PRINT, v, 0, 0, 0, 0);
+        int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero;
+      }
+      if (!strcmp(nm, "$println") || !strcmp(nm, "println")) {
+        int v = rexpr(n->kids[0]); rem(R_PRINTLN, v, 0, 0, 0, 0);
+        int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero;
+      }
+      if (!strcmp(nm, "print_int")) {
+        int v = rexpr(n->kids[0]); rem(R_PRINTINT, v, 0, 0, 0, 0);
+        int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero;
+      }
+      if (!strcmp(nm, "$add_wrap")) {
+        int a = rexpr(n->kids[0]), b = rexpr(n->kids[1]); int r = newreg(); rem(R_ADD, r, a, b, 0, 0); return r;
+      }
+      if (!strcmp(nm, "$sub_wrap")) {
+        int a = rexpr(n->kids[0]), b = rexpr(n->kids[1]); int r = newreg(); rem(R_SUB, r, a, b, 0, 0); return r;
+      }
+      if (!strcmp(nm, "$mul_wrap")) {
+        int a = rexpr(n->kids[0]), b = rexpr(n->kids[1]); int r = newreg(); rem(R_MUL, r, a, b, 0, 0); return r;
+      }
+      if (!strcmp(nm, "$write")) {
+        int v = rexpr(n->kids[1]); rem(R_PRINT, v, 0, 0, 0, 0);
+        int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero;
+      }
+      int idx = -1;
+      for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, nm)) idx = i;
+      if (idx < 0) rdie("undefined function");
+      int argc = n->nkids;
+      if (argc > 4) rdie("too many arguments");
+      int temps[4];
+      for (int i = 0; i < argc; i++) temps[i] = rexpr(n->kids[i]);
+      int dest = newreg();
+      uint32_t packed = 0;
+      for (int i = 0; i < argc; i++) packed |= ((uint32_t)(temps[i] & 255)) << (8 * i);
+      rem(R_CALL, idx, argc, dest, packed, 0);
+      return dest;
+    }
+    default: rdie("unsupported expression");
+  }
+  return 0;
+}
+
+static void rstmt(Node *n) {
+  if (!n) return;
+  switch (n->k) {
+    case N_BLOCK:
+      for (int i = 0; i < n->nkids; i++) rstmt(n->kids[i]);
+      return;
+    case N_LET: {
+      int v = rexpr(n->a);
+      bindreg(n->s, v);
+      return;
+    }
+    case N_EXPRSTMT: rexpr(n->a); return;
+    case N_RET: {
+      int v = rexpr(n->a);
+      rem(R_MOV, 1, v, 0, 0, 0);
+      rem(R_RET, 1, 0, 0, 0, 0);
+      return;
+    }
+    case N_IF: {
+      int c = rexpr(n->a);
+      int jz = remj(R_JZ, c);
+      rstmt(n->b);
+      if (n->c) {
+        int jend = remj(R_JMP, 0);
+        rpatch(jz, rf[curFn].n);
+        rstmt(n->c);
+        rpatch(jend, rf[curFn].n);
+      } else rpatch(jz, rf[curFn].n);
+      return;
+    }
+    case N_WHILE: {
+      int start = rf[curFn].n;
+      int saveB = nBreak, saveC = nCont;
+      int c = rexpr(n->a);
+      int jz = remj(R_JZ, c);
+      rstmt(n->c);
+      for (int i = saveC; i < nCont; i++) rpatch(contPatch[i], rf[curFn].n);
+      rem(R_JMP, 0, 0, 0, (uint32_t)start, 0);
+      rpatch(jz, rf[curFn].n);
+      for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], rf[curFn].n);
+      nBreak = saveB; nCont = saveC;
+      return;
+    }
+    case N_FOR: {
+      int saveB = nBreak, saveC = nCont;
+      int lo = 0, hi = 0;
+      if (n->a && n->a->k == N_RANGE) { lo = rexpr(n->a->a); hi = rexpr(n->a->b); }
+      else rdie("rvm: only range iteration is supported");
+      int state = newreg(), idx = newreg(), val = newreg(), cont = newreg();
+      rem(R_ITSTART, lo, hi, state, 0, 0);
+      int start = rf[curFn].n;
+      rem(R_ITNEXT, state, idx, val, cont, 0);
+      int jz = remj(R_JZ, cont);
+      if (n->c) bindreg(n->s, idx), bindreg(n->c->s, val);
+      else bindreg(n->s, val);
+      rstmt(n->b);
+      for (int i = saveC; i < nCont; i++) rpatch(contPatch[i], rf[curFn].n);
+      rem(R_JMP, 0, 0, 0, (uint32_t)start, 0);
+      rpatch(jz, rf[curFn].n);
+      for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], rf[curFn].n);
+      nBreak = saveB; nCont = saveC;
+      return;
+    }
+    default: rdie("unsupported statement");
+  }
+}
+
+static void compileFunc(Node *f) {
+  curFn = nrf++;
+  rf[curFn].name = strdup(f->s);
+  rf[curFn].argc = f->nkids;
+  nextReg = 1 + f->nkids;
+  nrb = 0;
+  for (int i = 0; i < f->nkids; i++) bindreg(f->kids[i]->s, i + 1);
+  rstmt(f->a);
+  rem(R_MOVI, 1, 0, 0, 0, 0);
+  rem(R_RET, 1, 0, 0, 0, 0);
+  rem(R_HALT, 0, 0, 0, 0, 0);
+}
+
+typedef struct { int64_t len, idx, data; } RIState;
+static RIState rist[256];
+static int nrist;
+typedef struct { int64_t regs[NREGS]; uint8_t type[NREGS]; } RFrame;
+static RFrame rframes[128];
+static int rnf;
+static int running;
+
+static int64_t rv(int r) { return rframes[rnf - 1].regs[r & 31]; }
+static void setrv(int r, int64_t v) { int rr = r & 31; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 0; } }
+static void setrvstr(int r, int64_t v) { int rr = r & 31; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 1; } }
+
+static void rprint(int64_t v, int nl, int isStr) {
+  if (isStr) printf("%s", (char *)(intptr_t)v);
+  else printf("%" PRId64, v);
+  if (nl) putchar('\n');
+}
+
+static int64_t runRFunc(int idx, int argc, int64_t *args) {
+  RFunc *f = &rf[idx];
+  if (rnf >= 128) rdie("call depth exceeded");
+  RFrame *fr = &rframes[rnf++];
+  for (int i = 0; i < argc && i < 4; i++) fr->type[i + 1] = 0;
+  for (int i = 0; i < argc && i < 4; i++) { fr->regs[i + 1] = args[i]; fr->type[i + 1] = 0; }
+  int ip = 0;
+  while (1) {
+    RIns *in = &f->code[ip++];
+    int64_t a, b;
+    switch (in->op) {
+      case R_MOV: setrv(in->a, rv(in->b)); rframes[rnf - 1].type[in->a & 31] = rframes[rnf - 1].type[in->b & 31]; break;
+      case R_MOVI: setrv(in->a, in->imm); break;
+      case R_STR: setrvstr(in->a, (int64_t)(intptr_t)rstr[in->x]); break;
+      case R_ADD: a = rv(in->b); b = rv(in->c); setrv(in->a, a + b); break;
+      case R_SUB: a = rv(in->b); b = rv(in->c); setrv(in->a, a - b); break;
+      case R_MUL: a = rv(in->b); b = rv(in->c); setrv(in->a, a * b); break;
+      case R_DIV: a = rv(in->b); b = rv(in->c); if (!b) rdie("division by zero"); setrv(in->a, a / b); break;
+      case R_MOD: a = rv(in->b); b = rv(in->c); if (!b) rdie("division by zero"); setrv(in->a, a % b); break;
+      case R_EQ: setrv(in->a, rv(in->b) == rv(in->c)); break;
+      case R_NE: setrv(in->a, rv(in->b) != rv(in->c)); break;
+      case R_LT: setrv(in->a, rv(in->b) < rv(in->c)); break;
+      case R_LE: setrv(in->a, rv(in->b) <= rv(in->c)); break;
+      case R_GT: setrv(in->a, rv(in->b) > rv(in->c)); break;
+      case R_GE: setrv(in->a, rv(in->b) >= rv(in->c)); break;
+      case R_BAND: setrv(in->a, rv(in->b) & rv(in->c)); break;
+      case R_BOR: setrv(in->a, rv(in->b) | rv(in->c)); break;
+      case R_BXOR: setrv(in->a, rv(in->b) ^ rv(in->c)); break;
+      case R_SHL: setrv(in->a, rv(in->b) << (rv(in->c) & 63)); break;
+      case R_SHR: setrv(in->a, rv(in->b) >> (rv(in->c) & 63)); break;
+      case R_NEG: setrv(in->a, -rv(in->b)); break;
+      case R_NOT: setrv(in->a, !rv(in->b)); break;
+      case R_BNOT: setrv(in->a, ~rv(in->b)); break;
+      case R_JMP: ip = in->x; break;
+      case R_JZ: if (!rv(in->a)) ip = in->x; break;
+      case R_JNZ: if (rv(in->a)) ip = in->x; break;
+      case R_CALL: {
+        int64_t args[4] = {0, 0, 0, 0};
+        for (int i = 0; i < in->b && i < 4; i++) args[i] = rv((in->x >> (8 * i)) & 255);
+        int64_t result = runRFunc(in->a, in->b, args);
+        setrv(in->c, result);
+        break;
+      }
+      case R_RET: {
+        int64_t v = rv(in->a); rnf--; return v;
+      }
+      case R_HALT: rnf--; return 0;
+      case R_PRINT: rprint(rv(in->a), 0, rframes[rnf - 1].type[in->a & 31]); break;
+      case R_PRINTLN: rprint(rv(in->a), 1, rframes[rnf - 1].type[in->a & 31]); break;
+      case R_PRINTINT: printf("%" PRId64, rv(in->a)); break;
+      case R_ITSTART: {
+        if (nrist >= 256) rdie("too many iterators");
+        RIState *st = &rist[nrist];
+        st->idx = rv(in->a); st->len = rv(in->b); st->data = 0;
+        setrv(in->c, nrist++);
+        break;
+      }
+      case R_ITNEXT: {
+        RIState *st = &rist[rv(in->a)];
+        if (st->idx >= st->len) { setrv(in->x, 0); break; }
+        setrv(in->b, st->idx);
+        setrv(in->c, st->idx);
+        st->idx++;
+        setrv(in->x, 1);
+        break;
+      }
+      case R_LOADG: setrv(in->a, globals[in->x]); break;
+      case R_STOREG: globals[in->x] = rv(in->a); break;
+      default: rdie("bad opcode");
+    }
+    if (++running > 100000000) rdie("step limit");
+  }
+}
+
+int main(int argc, char **argv) {
+  if (argc < 2) { fprintf(stderr, "rvm: usage: rvm <file.sld>\n"); return 1; }
+  FILE *fp = fopen(argv[1], "rb");
+  if (!fp) { perror(argv[1]); return 1; }
+  slen = fread(src, 1, sizeof(src) - 1, fp); fclose(fp); src[slen] = 0;
+  lex();
+  Node *prog = program();
+  for (int i = 0; i < prog->nkids; i++) {
+    Node *d = prog->kids[i];
+    if (d->k == N_FUNC) compileFunc(d);
+  }
+  int mainIdx = -1;
+  for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, "main")) mainIdx = i;
+  if (mainIdx < 0) rdie("no main function");
+  runRFunc(mainIdx, 0, NULL);
+  printf("\nexit 0\n");
+  return 0;
+}
