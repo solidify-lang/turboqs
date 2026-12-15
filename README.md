@@ -40,3 +40,16 @@ Quantum intrinsics:
 | `$qstate()` | formatted state vector |
 
 The simulator keeps a complex-amplitude state vector of size 2^n and applies gates in place. `bell.sld` prepares a Bell pair and measures both qubits; results are always correlated.
+
+## C engine and bytecode VM
+
+`vm.c` is a C-only engine: lexer, parser, bytecode compiler, and stack VM.
+
+```sh
+cc -O2 -o turboqs_vm vm.c
+./turboqs_vm hello.sld
+./turboqs_vm fizz.sld
+./turboqs_vm fib.sld
+```
+
+It executes integer and string literals, `let`, unary minus, `+ - * / %`, comparisons, `&&`, `||`, `if`/`else`, `while`, `for i in lo..hi`, user functions with recursion, `$print`, `$println`, and `print_int`. Source is compiled to a flat bytecode image with fixed-width instructions; the VM runs it with a value stack and one frame per call.
