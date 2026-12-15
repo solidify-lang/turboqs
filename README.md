@@ -84,12 +84,14 @@ cc -O2 -o rvm rvm.c
 ./rvm fizz.sld
 ```
 
-Measured on `bench.sld` (recursive `fib(27)`):
+Measured on `bench.sld` (recursive `fib(27)`), minimum wall time over 30 interleaved runs:
 
 | Engine | Time |
 | --- | --- |
-| Stack VM (`turboqs_vm`) | 213 ms user |
-| Register VM (`rvm`) | 137 ms user |
-| C (`clang -O3`, for reference) | 12 ms user |
+| C (`gcc -O3`, for reference) | 6.9 ms |
+| Stack VM (`turboqs_vm`) | 31.9 ms |
+| Register VM (`rvm`) | 17.3 ms |
 
-The register VM is about 1.5x faster than our stack VM. It is not faster than optimized C: C compiles the same recursion to native register code with no instruction dispatch at all, which remains the ceiling for any interpreter.
+Optimizations in the register backend: immediate operands for `x + lit` / `x - lit` / `x * lit`, fused compare-and-branch superinstructions for `if`/`while` conditions, fused adjusted-argument calls, and fused return operations.
+
+The register VM is about 1.8x faster than our stack VM. It is not faster than optimized C: C compiles the same recursion to native register code with no instruction dispatch at all, which remains the ceiling for any interpreter. Beating C would require compiling to native code (see the `pevm` backend and the browser turbo JIT), not interpreting bytecode faster.

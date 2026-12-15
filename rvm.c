@@ -14,7 +14,10 @@ enum {
   R_CALL, R_RET, R_HALT,
   R_PRINT, R_PRINTLN, R_PRINTINT,
   R_ITSTART, R_ITNEXT,
-  R_LOADG, R_STOREG
+  R_LOADG, R_STOREG,
+  R_ADDI, R_SUBI, R_MULI,
+  R_CMPJMP, R_CMPJMI,
+  R_CALLADJ, R_RETOP
 };
 
 typedef struct { uint8_t op, a, b, c; uint32_t x; int64_t imm; } RIns;
@@ -74,6 +77,40 @@ static int remj(int op, int a) { rem(op, a, 0, 0, 0, 0); return rf[curFn].n - 1;
 static void rpatch(int at, int target) { rf[curFn].code[at].x = (uint32_t)target; }
 
 static int rexpr(Node *);
+
+static int cmpkind(const char *s) {
+  if (!strcmp(s, "==")) return 0;
+  if (!strcmp(s, "!=")) return 1;
+  if (!strcmp(s, "<")) return 2;
+  if (!strcmp(s, "<=")) return 3;
+  if (!strcmp(s, ">")) return 4;
+  if (!strcmp(s, ">=")) return 5;
+  return -1;
+}
+static int immopfor(const char *s) {
+  if (!strcmp(s, "+")) return R_ADDI;
+  if (!strcmp(s, "-")) return R_SUBI;
+  if (!strcmp(s, "*")) return R_MULI;
+  return 0;
+}
+/* Emit a fused compare-and-jump-if-false for a comparison condition.
+   Returns instruction index to patch, or -1 if not fusable. */
+static int fusedCondJump(Node *cond) {
+  if (!cond || cond->k != N_BIN) return -1;
+  int kind = cmpkind(cond->s);
+  if (kind < 0) return -1;
+  if (cond->b && cond->b->k == N_NUM) {
+    int l = rexpr(cond->a);
+    rem(R_CMPJMI, l, 0, kind + 16, 0, cond->b->n);
+    return rf[curFn].n - 1;
+  }
+  int l = rexpr(cond->a);
+  int r = rexpr(cond->b);
+  rem(R_CMPJMP, l, r, kind + 16, 0, 0);
+  return rf[curFn].n - 1;
+}
+
+
 
 static int globalFor(const char *name) {
   int bi = findbind(name);
@@ -171,6 +208,13 @@ static int rexpr(Node *n) {
       if (!strcmp(n->s, "..")) {
         rdie("rvm: range value outside for-loop is not supported");
       }
+      int iop = immopfor(n->s);
+      if (iop && n->b && n->b->k == N_NUM) {
+        int l = rexpr(n->a);
+        int out = newreg();
+        rem(iop, out, l, 0, 0, n->b->n);
+        return out;
+      }
       int op = rbinop(n->s);
       if (!op) rdie("bad operator");
       int l = rexpr(n->a), rgt = rexpr(n->b);
@@ -210,6 +254,16 @@ static int rexpr(Node *n) {
       if (idx < 0) rdie("undefined function");
       int argc = n->nkids;
       if (argc > 4) rdie("too many arguments");
+      if (argc == 1 && n->kids[0]->k == N_BIN && n->kids[0]->b && n->kids[0]->b->k == N_NUM &&
+          (!strcmp(n->kids[0]->s, "+") || !strcmp(n->kids[0]->s, "-"))) {
+        Node *arg = n->kids[0];
+        int src = rexpr(arg->a);
+        int dest = newreg();
+        int64_t delta = arg->b->n;
+        if (!strcmp(arg->s, "+")) delta = -delta;
+        rem(R_CALLADJ, idx, src, dest, 0, delta);
+        return dest;
+      }
       int temps[4];
       for (int i = 0; i < argc; i++) temps[i] = rexpr(n->kids[i]);
       int dest = newreg();
@@ -236,14 +290,22 @@ static void rstmt(Node *n) {
     }
     case N_EXPRSTMT: rexpr(n->a); return;
     case N_RET: {
+      if (n->a && n->a->k == N_BIN && strcmp(n->a->s, "and") && strcmp(n->a->s, "or") && strcmp(n->a->s, "..")) {
+        int bop = rbinop(n->a->s);
+        if (bop) {
+          int l = rexpr(n->a->a);
+          int r = rexpr(n->a->b);
+          rem(R_RETOP, l, r, bop, 0, 0);
+          return;
+        }
+      }
       int v = rexpr(n->a);
-      rem(R_MOV, 1, v, 0, 0, 0);
-      rem(R_RET, 1, 0, 0, 0, 0);
+      rem(R_RET, v, 0, 0, 0, 0);
       return;
     }
     case N_IF: {
-      int c = rexpr(n->a);
-      int jz = remj(R_JZ, c);
+      int jz = fusedCondJump(n->a);
+      if (jz < 0) { int c = rexpr(n->a); jz = remj(R_JZ, c); }
       rstmt(n->b);
       if (n->c) {
         int jend = remj(R_JMP, 0);
@@ -256,8 +318,8 @@ static void rstmt(Node *n) {
     case N_WHILE: {
       int start = rf[curFn].n;
       int saveB = nBreak, saveC = nCont;
-      int c = rexpr(n->a);
-      int jz = remj(R_JZ, c);
+      int jz = fusedCondJump(n->a);
+      if (jz < 0) { int c = rexpr(n->a); jz = remj(R_JZ, c); }
       rstmt(n->c);
       for (int i = saveC; i < nCont; i++) rpatch(contPatch[i], rf[curFn].n);
       rem(R_JMP, 0, 0, 0, (uint32_t)start, 0);
@@ -321,6 +383,22 @@ static void rprint(int64_t v, int nl, int isStr) {
   if (nl) putchar('\n');
 }
 
+static int64_t binopval(int op, int64_t a, int64_t b) {
+  switch (op) {
+    case R_ADD: return a + b;
+    case R_SUB: return a - b;
+    case R_MUL: return a * b;
+    case R_DIV: if (!b) rdie("division by zero"); return a / b;
+    case R_MOD: if (!b) rdie("division by zero"); return a % b;
+    case R_EQ: return a == b; case R_NE: return a != b;
+    case R_LT: return a < b; case R_LE: return a <= b;
+    case R_GT: return a > b; case R_GE: return a >= b;
+    case R_BAND: return a & b; case R_BOR: return a | b; case R_BXOR: return a ^ b;
+    case R_SHL: return a << (b & 63); case R_SHR: return a >> (b & 63);
+    default: rdie("bad return-op kind"); return 0;
+  }
+}
+
 static int64_t runRFunc(int idx, int argc, int64_t *args) {
   RFunc *f = &rf[idx];
   if (rnf >= 128) rdie("call depth exceeded");
@@ -358,7 +436,7 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
       case R_JZ: if (!rv(in->a)) ip = in->x; break;
       case R_JNZ: if (rv(in->a)) ip = in->x; break;
       case R_CALL: {
-        int64_t args[4] = {0, 0, 0, 0};
+        int64_t args[4];
         for (int i = 0; i < in->b && i < 4; i++) args[i] = rv((in->x >> (8 * i)) & 255);
         int64_t result = runRFunc(in->a, in->b, args);
         setrv(in->c, result);
@@ -386,6 +464,34 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
         st->idx++;
         setrv(in->x, 1);
         break;
+      }
+      case R_ADDI: setrv(in->a, rv(in->b) + in->imm); break;
+      case R_SUBI: setrv(in->a, rv(in->b) - in->imm); break;
+      case R_MULI: setrv(in->a, rv(in->b) * in->imm); break;
+      case R_CMPJMP: {
+        int64_t x = rv(in->a), y = rv(in->b); int k = in->c & 15; int t = 0;
+        switch (k) { case 0: t = x == y; break; case 1: t = x != y; break; case 2: t = x < y; break; case 3: t = x <= y; break; case 4: t = x > y; break; default: t = x >= y; break; }
+        if (in->c & 16) t = !t;
+        if (t) ip = in->x;
+        break;
+      }
+      case R_CMPJMI: {
+        int64_t x = rv(in->a), y = in->imm; int k = in->c & 15; int t = 0;
+        switch (k) { case 0: t = x == y; break; case 1: t = x != y; break; case 2: t = x < y; break; case 3: t = x <= y; break; case 4: t = x > y; break; default: t = x >= y; break; }
+        if (in->c & 16) t = !t;
+        if (t) ip = in->x;
+        break;
+      }
+      case R_CALLADJ: {
+        int64_t cargs[1];
+        cargs[0] = rv(in->b) - in->imm;
+        int64_t result = runRFunc(in->a, 1, cargs);
+        setrv(in->c, result);
+        break;
+      }
+      case R_RETOP: {
+        int64_t v = binopval(in->c, rv(in->a), rv(in->b));
+        rnf--; return v;
       }
       case R_LOADG: setrv(in->a, globals[in->x]); break;
       case R_STOREG: globals[in->x] = rv(in->a); break;
