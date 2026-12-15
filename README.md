@@ -53,3 +53,23 @@ cc -O2 -o turboqs_vm vm.c
 ```
 
 It executes integer and string literals, `let`, unary minus, `+ - * / %`, comparisons, `&&`, `||`, `if`/`else`, `while`, `for i in lo..hi`, user functions with recursion, `$print`, `$println`, and `print_int`. Source is compiled to a flat bytecode image with fixed-width instructions; the VM runs it with a value stack and one frame per call.
+
+## VM-to-PE backend (`pevm.c`)
+
+`pevm` is a C-only pipeline that compiles Solidify through our own bytecode VM and links a Windows PE32+ executable directly. No assembly and no EVM are involved: instructions are emitted as raw x86-64 machine-code bytes.
+
+```sh
+cc -O2 -w -o pevm pevm.c
+./pevm hello2.sld -o hello2.exe
+```
+
+The pipeline is:
+
+1. Lexer and parser build an AST.
+2. The bytecode compiler lowers the AST to the VM instruction stream.
+3. The native backend translates each VM opcode to x86-64 machine code, using the Windows x64 ABI (RCX/RDX/R8/R9, 32-byte shadow space, 16-byte stack alignment).
+4. The PE linker writes DOS/PE/COFF headers, three sections (`.text`, `.rdata`, `.data`), and a real import directory for `kernel32.dll` (`ExitProcess`, `GetStdHandle`, `WriteFile`, `lstrlenA`).
+
+Validated with `pefile` and `llvm-objdump`: the output is `MS PE32+ executable (console) x86-64` with correctly parsed imports, entry point, and section table.
+
+Currently supported: integer and string literals, `let`, arithmetic and comparisons, `if`/`else`, `while`, recursion and function calls, `$print`, `$println`, and `print_int`. `for i in lo..hi` is rejected with a clear diagnostic in this backend.
