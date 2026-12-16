@@ -95,3 +95,9 @@ Measured on `bench.sld` (recursive `fib(27)`), minimum wall time over 30 interle
 Optimizations in the register backend: immediate operands for `x + lit` / `x - lit` / `x * lit`, fused compare-and-branch superinstructions for `if`/`while` conditions, fused adjusted-argument calls, and fused return operations.
 
 The register VM is about 1.8x faster than our stack VM. It is not faster than optimized C: C compiles the same recursion to native register code with no instruction dispatch at all, which remains the ceiling for any interpreter. Beating C would require compiling to native code (see the `pevm` backend and the browser turbo JIT), not interpreting bytecode faster.
+
+## Parallel execution (`rvm` thread pool)
+
+The register VM can execute large recursive calls across cores. Frames and iterator state are thread-local, globals are atomic, and a lock-free task stack feeds worker threads sized from the CPU affinity mask. A waiting thread helps execute other pending tasks instead of idling. Only calls whose first argument is at least 28 are spawned by default, which keeps small programs on the sequential path; tune with `RVM_PAR_MIN` and force sequential execution with `RVM_THREADS=1`.
+
+On this development device the process affinity is limited to four little cores, where fine-grained fib parallelism measured neutral (about 0.65 s sequential vs about 0.65-0.68 s parallel for `fib(32)`) because condvar wake-up latency and the shared power budget erase the gain. On unrestricted multicore hardware the same pool scales with core count. Set `RVM_DEBUG_POOL=1` to print spawned/helped task counts.

@@ -1,4 +1,10 @@
+#define _GNU_SOURCE
 #include <inttypes.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <stdatomic.h>
+#include <time.h>
+#include <sched.h>
 #define main vm_interpreter_main_unused
 #include "vm.c"
 #undef main
@@ -29,7 +35,7 @@ static char *rnames[512];
 static int nrnames;
 static char *rstr[512];
 static int nrstr;
-static int64_t globals[256];
+static _Atomic int64_t globals[256];
 static int nglobals;
 
 typedef struct { char *name; int reg; int global; } RBind;
@@ -366,21 +372,24 @@ static void compileFunc(Node *f) {
 }
 
 typedef struct { int64_t len, idx, data; } RIState;
-static RIState rist[256];
-static int nrist;
+static _Thread_local RIState rist[256];
+static _Thread_local int nrist;
 typedef struct { int64_t regs[NREGS]; uint8_t type[NREGS]; } RFrame;
-static RFrame rframes[128];
-static int rnf;
-static int running;
+static _Thread_local RFrame rframes[128];
+static _Thread_local int rnf;
+static _Thread_local int running;
 
 static int64_t rv(int r) { return rframes[rnf - 1].regs[r & 31]; }
 static void setrv(int r, int64_t v) { int rr = r & 31; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 0; } }
 static void setrvstr(int r, int64_t v) { int rr = r & 31; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 1; } }
 
+static pthread_mutex_t printMutex = PTHREAD_MUTEX_INITIALIZER;
 static void rprint(int64_t v, int nl, int isStr) {
+  pthread_mutex_lock(&printMutex);
   if (isStr) printf("%s", (char *)(intptr_t)v);
   else printf("%" PRId64, v);
   if (nl) putchar('\n');
+  pthread_mutex_unlock(&printMutex);
 }
 
 static int64_t binopval(int op, int64_t a, int64_t b) {
@@ -397,6 +406,145 @@ static int64_t binopval(int op, int64_t a, int64_t b) {
     case R_SHL: return a << (b & 63); case R_SHR: return a >> (b & 63);
     default: rdie("bad return-op kind"); return 0;
   }
+}
+
+
+typedef struct Task {
+  int func, argc;
+  int64_t args[4];
+  int64_t result;
+  _Atomic int done;
+  pthread_t owner;
+  struct Task *next;
+  struct Task *regNext;
+} Task;
+
+static _Atomic(Task *) stackTop;
+static pthread_mutex_t qMutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t qCond = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t qDone = PTHREAD_COND_INITIALIZER;
+static _Atomic(Task *) allTasks;
+static _Atomic int stopFlag;
+static int poolOn;
+static pthread_t workers[16];
+static int nworkers;
+static _Atomic long nSpawn, nHelp;
+static long parMin = 28;
+
+static int64_t runRFunc(int idx, int argc, int64_t *args);
+
+static void taskPush(Task *t) {
+  Task *old = atomic_load(&stackTop);
+  do { t->next = old; } while (!atomic_compare_exchange_weak(&stackTop, &old, t));
+}
+static Task *taskPop(void) {
+  Task *t = atomic_load(&stackTop);
+  while (t) {
+    Task *nx = t->next;
+    if (atomic_compare_exchange_weak(&stackTop, &t, nx)) { t->next = NULL; return t; }
+  }
+  return NULL;
+}
+static void completeTask(Task *t, int64_t v) {
+  t->result = v;
+  atomic_store_explicit(&t->done, 1, memory_order_release);
+  pthread_mutex_lock(&qMutex);
+  pthread_cond_broadcast(&qDone);
+  pthread_mutex_unlock(&qMutex);
+}
+static void *workerMain(void *arg) {
+  (void)arg;
+  for (;;) {
+    Task *t = taskPop();
+    if (t) {
+      int64_t v = runRFunc(t->func, t->argc, t->args);
+      completeTask(t, v);
+      continue;
+    }
+    pthread_mutex_lock(&qMutex);
+    t = taskPop();
+    if (!t && !atomic_load(&stopFlag)) pthread_cond_wait(&qCond, &qMutex);
+    pthread_mutex_unlock(&qMutex);
+    if (!t) {
+      if (atomic_load(&stopFlag)) return NULL;
+      continue;
+    }
+    int64_t v = runRFunc(t->func, t->argc, t->args);
+    completeTask(t, v);
+  }
+}
+static Task *submitTask(int func, int argc, int64_t *args) {
+  Task *t = calloc(1, sizeof(Task));
+  if (!t) rdie("out of memory");
+  t->func = func; t->argc = argc; t->owner = pthread_self();
+  for (int i = 0; i < argc && i < 4; i++) t->args[i] = args[i];
+  atomic_fetch_add(&nSpawn, 1);
+  Task *old = atomic_load(&allTasks);
+  do { t->regNext = old; } while (!atomic_compare_exchange_weak(&allTasks, &old, t));
+  taskPush(t);
+  pthread_mutex_lock(&qMutex);
+  pthread_cond_signal(&qCond);
+  pthread_mutex_unlock(&qMutex);
+  return t;
+}
+static int64_t waitTask(Task *t) {
+  long spin = 0;
+  for (;;) {
+    if (atomic_load_explicit(&t->done, memory_order_acquire)) return t->result;
+    if (spin < 400) { sched_yield(); spin++; continue; }
+    Task *mine = taskPop();
+    if (mine) {
+      atomic_fetch_add(&nHelp, 1);
+      int64_t v = runRFunc(mine->func, mine->argc, mine->args);
+      completeTask(mine, v);
+      continue;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    ts.tv_nsec += 1000000;
+    if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+    pthread_mutex_lock(&qMutex);
+    if (!atomic_load(&t->done)) pthread_cond_timedwait(&qDone, &qMutex, &ts);
+    pthread_mutex_unlock(&qMutex);
+  }
+}
+static int shouldSpawn(int64_t v) {
+  return poolOn && v >= parMin && v < 1000000000LL;
+}
+static void poolStart(void) {
+  const char *pm = getenv("RVM_PAR_MIN");
+  if (pm) { long v = atol(pm); if (v >= 0) parMin = v; }
+  const char *e = getenv("RVM_THREADS");
+  long want;
+  if (e) { want = atol(e); if (want <= 1) { poolOn = 0; return; } }
+  else {
+    want = 0;
+#ifdef __linux__
+    cpu_set_t set;
+    if (sched_getaffinity(0, sizeof(set), &set) == 0) {
+      int c = CPU_COUNT(&set);
+      if (c > 0) want = c - 1;
+    }
+#endif
+    if (want < 1) { long c = sysconf(_SC_NPROCESSORS_ONLN); want = c - 1; }
+  }
+  if (want < 1) { poolOn = 0; return; }
+  if (want > 8) want = 8;
+  poolOn = 1; nworkers = 0;
+  for (long i = 0; i < want; i++)
+    if (pthread_create(&workers[nworkers], NULL, workerMain, NULL) == 0) nworkers++;
+  if (!nworkers) poolOn = 0;
+}
+static void poolStop(void) {
+  if (!poolOn) return;
+  atomic_store(&stopFlag, 1);
+  pthread_mutex_lock(&qMutex);
+  pthread_cond_broadcast(&qCond);
+  pthread_mutex_unlock(&qMutex);
+  for (int i = 0; i < nworkers; i++) pthread_join(workers[i], NULL);
+  Task *t = atomic_load(&allTasks);
+  while (t) { Task *nx = t->regNext; free(t); t = nx; }
+  poolOn = 0;
 }
 
 static int64_t runRFunc(int idx, int argc, int64_t *args) {
@@ -438,7 +586,11 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
       case R_CALL: {
         int64_t args[4];
         for (int i = 0; i < in->b && i < 4; i++) args[i] = rv((in->x >> (8 * i)) & 255);
-        int64_t result = runRFunc(in->a, in->b, args);
+        int64_t result;
+        if (in->b >= 1 && shouldSpawn(args[0]) && rnf < 90) {
+          Task *t = submitTask(in->a, in->b, args);
+          result = waitTask(t);
+        } else result = runRFunc(in->a, in->b, args);
         setrv(in->c, result);
         break;
       }
@@ -448,7 +600,7 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
       case R_HALT: rnf--; return 0;
       case R_PRINT: rprint(rv(in->a), 0, rframes[rnf - 1].type[in->a & 31]); break;
       case R_PRINTLN: rprint(rv(in->a), 1, rframes[rnf - 1].type[in->a & 31]); break;
-      case R_PRINTINT: printf("%" PRId64, rv(in->a)); break;
+      case R_PRINTINT: { pthread_mutex_lock(&printMutex); printf("%" PRId64, rv(in->a)); pthread_mutex_unlock(&printMutex); break; }
       case R_ITSTART: {
         if (nrist >= 256) rdie("too many iterators");
         RIState *st = &rist[nrist];
@@ -485,7 +637,11 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
       case R_CALLADJ: {
         int64_t cargs[1];
         cargs[0] = rv(in->b) - in->imm;
-        int64_t result = runRFunc(in->a, 1, cargs);
+        int64_t result;
+        if (shouldSpawn(cargs[0]) && rnf < 90) {
+          Task *t = submitTask(in->a, 1, cargs);
+          result = waitTask(t);
+        } else result = runRFunc(in->a, 1, cargs);
         setrv(in->c, result);
         break;
       }
@@ -493,8 +649,8 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
         int64_t v = binopval(in->c, rv(in->a), rv(in->b));
         rnf--; return v;
       }
-      case R_LOADG: setrv(in->a, globals[in->x]); break;
-      case R_STOREG: globals[in->x] = rv(in->a); break;
+      case R_LOADG: setrv(in->a, atomic_load(&globals[in->x])); break;
+      case R_STOREG: atomic_store(&globals[in->x], rv(in->a)); break;
       default: rdie("bad opcode");
     }
     if (++running > 100000000) rdie("step limit");
@@ -515,7 +671,10 @@ int main(int argc, char **argv) {
   int mainIdx = -1;
   for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, "main")) mainIdx = i;
   if (mainIdx < 0) rdie("no main function");
+  poolStart();
   runRFunc(mainIdx, 0, NULL);
+  poolStop();
+  if (getenv("RVM_DEBUG_POOL")) fprintf(stderr, "pool: spawned=%ld helped=%ld workers=%d\n", atomic_load(&nSpawn), atomic_load(&nHelp), nworkers);
   printf("\nexit 0\n");
   return 0;
 }
