@@ -101,3 +101,15 @@ The register VM is about 1.8x faster than our stack VM. It is not faster than op
 The register VM can execute large recursive calls across cores. Frames and iterator state are thread-local, globals are atomic, and a lock-free task stack feeds worker threads sized from the CPU affinity mask. A waiting thread helps execute other pending tasks instead of idling. Only calls whose first argument is at least 28 are spawned by default, which keeps small programs on the sequential path; tune with `RVM_PAR_MIN` and force sequential execution with `RVM_THREADS=1`.
 
 On this development device the process affinity is limited to four little cores, where fine-grained fib parallelism measured neutral (about 0.65 s sequential vs about 0.65-0.68 s parallel for `fib(32)`) because condvar wake-up latency and the shared power budget erase the gain. On unrestricted multicore hardware the same pool scales with core count. Set `RVM_DEBUG_POOL=1` to print spawned/helped task counts.
+
+## VM adoption of Solidify stdlib
+
+Both C VMs now expand `use "std/..."` from embedded sources generated from
+the main Solidify repository's `std/` directory (`stdlib_data.h`), and
+implement the intrinsics those modules need (`$peek8/$poke8`, `$alloc`,
+`$copy`, `$len`, wrapping arithmetic, stepped `while`, assignments,
+`do ... while`, and `break`/`continue`). Verified with `hello_std.sld`,
+`hello_world.sld`, and `fizzbuzz.sld` from the Solidify examples, plus
+`stdtest.sld` (gcd, parse_int, control flow) on both engines. The same
+`vm.c`/`rvm.c` sources are adopted in `solidify-lang/solidify` under `vm/`
+with a `tools/run-vm.sh` helper.

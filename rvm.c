@@ -9,7 +9,7 @@
 #include "vm.c"
 #undef main
 
-#define NREGS 32
+#define NREGS 256
 
 enum {
   R_MOV = 1, R_MOVI, R_STR, R_ADD, R_SUB, R_MUL, R_DIV, R_MOD,
@@ -23,7 +23,9 @@ enum {
   R_LOADG, R_STOREG,
   R_ADDI, R_SUBI, R_MULI,
   R_CMPJMP, R_CMPJMI,
-  R_CALLADJ, R_RETOP
+  R_CALLADJ, R_RETOP,
+  R_PEEK8, R_POKE8, R_PEEK32, R_POKE32, R_PEEK64, R_POKE64,
+  R_ALLOC, R_COPY, R_LEN, R_EXIT, R_WRITE
 };
 
 typedef struct { uint8_t op, a, b, c; uint32_t x; int64_t imm; } RIns;
@@ -141,7 +143,7 @@ static int revalName(const char *name) {
   int r = newreg(); rem(R_MOVI, r, 0, 0, 0, 0); return r;
 }
 
-static void __attribute__((unused)) rstoreName(const char *name, int src) {
+static void rstoreName(const char *name, int src) {
   int bi = findbind(name);
   if (bi >= 0) {
     if (rb[bi].global) rem(R_STOREG, src, 0, 0, (uint32_t)rb[bi].reg, 0);
@@ -187,7 +189,7 @@ static int rexpr(Node *n) {
       return r;
     }
     case N_BIN: {
-      if (!strcmp(n->s, "and")) {
+      if (!strcmp(n->s, "and") || !strcmp(n->s, "&&")) {
         int out = newreg();
         int l = rexpr(n->a);
         int j = remj(R_JZ, l);
@@ -199,7 +201,7 @@ static int rexpr(Node *n) {
         rpatch(end, rf[curFn].n);
         return out;
       }
-      if (!strcmp(n->s, "or")) {
+      if (!strcmp(n->s, "or") || !strcmp(n->s, "||")) {
         int out = newreg();
         int l = rexpr(n->a);
         int j = remj(R_JNZ, l);
@@ -252,9 +254,22 @@ static int rexpr(Node *n) {
         int a = rexpr(n->kids[0]), b = rexpr(n->kids[1]); int r = newreg(); rem(R_MUL, r, a, b, 0, 0); return r;
       }
       if (!strcmp(nm, "$write")) {
-        int v = rexpr(n->kids[1]); rem(R_PRINT, v, 0, 0, 0, 0);
+        int buf = rexpr(n->kids[1]); int cnt = rexpr(n->kids[2]); rem(R_WRITE, buf, cnt, 0, 0, 0);
         int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero;
       }
+      if (!strcmp(nm, "$peek8")) { int p = rexpr(n->kids[0]); int r = newreg(); rem(R_PEEK8, r, p, 0, 0, 0); return r; }
+      if (!strcmp(nm, "$poke8")) { int p = rexpr(n->kids[0]); int v = rexpr(n->kids[1]); rem(R_POKE8, p, v, 0, 0, 0); int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero; }
+      if (!strcmp(nm, "$peek32")) { int p = rexpr(n->kids[0]); int r = newreg(); rem(R_PEEK32, r, p, 0, 0, 0); return r; }
+      if (!strcmp(nm, "$poke32")) { int p = rexpr(n->kids[0]); int v = rexpr(n->kids[1]); rem(R_POKE32, p, v, 0, 0, 0); int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero; }
+      if (!strcmp(nm, "$peek64")) { int p = rexpr(n->kids[0]); int r = newreg(); rem(R_PEEK64, r, p, 0, 0, 0); return r; }
+      if (!strcmp(nm, "$poke64")) { int p = rexpr(n->kids[0]); int v = rexpr(n->kids[1]); rem(R_POKE64, p, v, 0, 0, 0); int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero; }
+      if (!strcmp(nm, "$alloc")) { int sz = rexpr(n->kids[0]); int r = newreg(); rem(R_ALLOC, r, sz, 0, 0, 0); return r; }
+      if (!strcmp(nm, "$copy")) { int d = rexpr(n->kids[0]); int src = rexpr(n->kids[1]); int cnt = rexpr(n->kids[2]); rem(R_COPY, d, src, cnt, 0, 0); int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero; }
+      if (!strcmp(nm, "$len")) { int v = rexpr(n->kids[0]); int r = newreg(); rem(R_LEN, r, v, 0, 0, 0); return r; }
+      if (!strcmp(nm, "$exit")) { int v = rexpr(n->kids[0]); rem(R_EXIT, v, 0, 0, 0, 0); int zero = newreg(); rem(R_MOVI, zero, 0, 0, 0, 0); return zero; }
+      if (!strcmp(nm, "$open")) { rexpr(n->kids[0]); rexpr(n->kids[1]); rexpr(n->kids[2]); int r = newreg(); rem(R_MOVI, r, 0, 0, 0, -1); return r; }
+      if (!strcmp(nm, "$close")) { rexpr(n->kids[0]); int r = newreg(); rem(R_MOVI, r, 0, 0, 0, 0); return r; }
+      if (!strcmp(nm, "$read")) { rexpr(n->kids[0]); rexpr(n->kids[1]); rexpr(n->kids[2]); int r = newreg(); rem(R_MOVI, r, 0, 0, 0, -1); return r; }
       int idx = -1;
       for (int i = 0; i < nrf; i++) if (!strcmp(rf[i].name, nm)) idx = i;
       if (idx < 0) rdie("undefined function");
@@ -291,7 +306,9 @@ static void rstmt(Node *n) {
       return;
     case N_LET: {
       int v = rexpr(n->a);
-      bindreg(n->s, v);
+      int vr = newreg();
+      rem(R_MOV, vr, v, 0, 0, 0);
+      bindreg(n->s, vr);
       return;
     }
     case N_EXPRSTMT: rexpr(n->a); return;
@@ -326,8 +343,9 @@ static void rstmt(Node *n) {
       int saveB = nBreak, saveC = nCont;
       int jz = fusedCondJump(n->a);
       if (jz < 0) { int c = rexpr(n->a); jz = remj(R_JZ, c); }
-      rstmt(n->c);
+      rstmt(n->b);
       for (int i = saveC; i < nCont; i++) rpatch(contPatch[i], rf[curFn].n);
+      if (n->c) rstmt(n->c);
       rem(R_JMP, 0, 0, 0, (uint32_t)start, 0);
       rpatch(jz, rf[curFn].n);
       for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], rf[curFn].n);
@@ -352,6 +370,41 @@ static void rstmt(Node *n) {
       rpatch(jz, rf[curFn].n);
       for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], rf[curFn].n);
       nBreak = saveB; nCont = saveC;
+      return;
+    }
+    case N_DO: {
+      int start = rf[curFn].n;
+      int saveB = nBreak, saveC = nCont;
+      rstmt(n->b);
+      for (int i = saveC; i < nCont; i++) rpatch(contPatch[i], rf[curFn].n);
+      int jz = fusedCondJump(n->a);
+      if (jz < 0) { int c = rexpr(n->a); jz = remj(R_JZ, c); }
+      rem(R_JMP, 0, 0, 0, (uint32_t)start, 0);
+      rpatch(jz, rf[curFn].n);
+      for (int i = saveB; i < nBreak; i++) rpatch(breakPatch[i], rf[curFn].n);
+      nBreak = saveB; nCont = saveC;
+      return;
+    }
+    case N_BREAK:
+      if (nBreak >= 8192) rdie("too many breaks");
+      breakPatch[nBreak++] = remj(R_JMP, 0);
+      return;
+    case N_CONTINUE:
+      if (nCont >= 8192) rdie("too many continues");
+      contPatch[nCont++] = remj(R_JMP, 0);
+      return;
+    case N_ASSIGN: {
+      static const int assignROps[] = {0, R_ADD, R_SUB, R_MUL, R_DIV, R_MOD, R_BAND, R_BOR, R_BXOR, R_SHL, R_SHR};
+      if (n->n == 0) {
+        int v = rexpr(n->a);
+        rstoreName(n->s, v);
+      } else {
+        int cur = revalName(n->s);
+        int rhs = rexpr(n->a);
+        int out = newreg();
+        rem(assignROps[n->n], out, cur, rhs, 0, 0);
+        rstoreName(n->s, out);
+      }
       return;
     }
     default: rdie("unsupported statement");
@@ -379,9 +432,9 @@ static _Thread_local RFrame rframes[128];
 static _Thread_local int rnf;
 static _Thread_local int running;
 
-static int64_t rv(int r) { return rframes[rnf - 1].regs[r & 31]; }
-static void setrv(int r, int64_t v) { int rr = r & 31; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 0; } }
-static void setrvstr(int r, int64_t v) { int rr = r & 31; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 1; } }
+static int64_t rv(int r) { return rframes[rnf - 1].regs[r & 255]; }
+static void setrv(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 0; } }
+static void setrvstr(int r, int64_t v) { int rr = r & 255; if (rr) { rframes[rnf - 1].regs[rr] = v; rframes[rnf - 1].type[rr] = 1; } }
 
 static pthread_mutex_t printMutex = PTHREAD_MUTEX_INITIALIZER;
 static void rprint(int64_t v, int nl, int isStr) {
@@ -558,7 +611,7 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
     RIns *in = &f->code[ip++];
     int64_t a, b;
     switch (in->op) {
-      case R_MOV: setrv(in->a, rv(in->b)); rframes[rnf - 1].type[in->a & 31] = rframes[rnf - 1].type[in->b & 31]; break;
+      case R_MOV: setrv(in->a, rv(in->b)); rframes[rnf - 1].type[in->a & 255] = rframes[rnf - 1].type[in->b & 255]; break;
       case R_MOVI: setrv(in->a, in->imm); break;
       case R_STR: setrvstr(in->a, (int64_t)(intptr_t)rstr[in->x]); break;
       case R_ADD: a = rv(in->b); b = rv(in->c); setrv(in->a, a + b); break;
@@ -598,8 +651,8 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
         int64_t v = rv(in->a); rnf--; return v;
       }
       case R_HALT: rnf--; return 0;
-      case R_PRINT: rprint(rv(in->a), 0, rframes[rnf - 1].type[in->a & 31]); break;
-      case R_PRINTLN: rprint(rv(in->a), 1, rframes[rnf - 1].type[in->a & 31]); break;
+      case R_PRINT: rprint(rv(in->a), 0, rframes[rnf - 1].type[in->a & 255]); break;
+      case R_PRINTLN: rprint(rv(in->a), 1, rframes[rnf - 1].type[in->a & 255]); break;
       case R_PRINTINT: { pthread_mutex_lock(&printMutex); printf("%" PRId64, rv(in->a)); pthread_mutex_unlock(&printMutex); break; }
       case R_ITSTART: {
         if (nrist >= 256) rdie("too many iterators");
@@ -648,6 +701,22 @@ static int64_t runRFunc(int idx, int argc, int64_t *args) {
       case R_RETOP: {
         int64_t v = binopval(in->c, rv(in->a), rv(in->b));
         rnf--; return v;
+      }
+      case R_PEEK8: setrv(in->a, *(unsigned char *)(uintptr_t)rv(in->b)); break;
+      case R_POKE8: *(unsigned char *)(uintptr_t)rv(in->a) = (unsigned char)(rv(in->b) & 255); break;
+      case R_PEEK32: { uint32_t x; memcpy(&x, (void *)(uintptr_t)rv(in->b), 4); setrv(in->a, (int64_t)x); break; }
+      case R_POKE32: { uint32_t x = (uint32_t)rv(in->b); memcpy((void *)(uintptr_t)rv(in->a), &x, 4); break; }
+      case R_PEEK64: { int64_t x; memcpy(&x, (void *)(uintptr_t)rv(in->b), 8); setrv(in->a, x); break; }
+      case R_POKE64: { int64_t x = rv(in->b); memcpy((void *)(uintptr_t)rv(in->a), &x, 8); break; }
+      case R_ALLOC: setrv(in->a, (int64_t)(intptr_t)vmAlloc(rv(in->b))); break;
+      case R_COPY: memmove((void *)(uintptr_t)rv(in->a), (void *)(uintptr_t)rv(in->b), (size_t)rv(in->c)); break;
+      case R_LEN: setrv(in->a, rframes[rnf - 1].type[in->b & 255] == 1 ? (int64_t)strlen((char *)(uintptr_t)rv(in->b)) : 0); break;
+      case R_EXIT: exit((int)rv(in->a));
+      case R_WRITE: {
+        pthread_mutex_lock(&printMutex);
+        fwrite((void *)(uintptr_t)rv(in->a), 1, (size_t)rv(in->b), stdout);
+        pthread_mutex_unlock(&printMutex);
+        break;
       }
       case R_LOADG: setrv(in->a, atomic_load(&globals[in->x])); break;
       case R_STOREG: atomic_store(&globals[in->x], rv(in->a)); break;
