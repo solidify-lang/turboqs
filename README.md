@@ -202,3 +202,15 @@ nothing downloaded, a program compiles to Mach-O/PE in about 20 ms
 end-to-end, and the same source runs unchanged on any OS through the
 VMs. The browser turbo JIT (Solidify compiled to JavaScript for the
 host JIT) narrows the gap further in that environment.
+
+## Vim / Neovim support
+
+A full editor plugin lives in `vim/`: `ftdetect` (`.sld` -> `sld`,
+overriding Scheme), a complete `syntax` file (keywords, types,
+intrinsics, calls, numbers/floats with correct hex-int vs float
+distinction, strings, nested block comments, operators), an `ftplugin`
+(# comments, 4-space indent), and a `compiler` plugin so `:make`
+compiles the current file via `compile.sh` with `file:line:col`
+diagnostics in the quickfix list. Add this repo's `vim/` directory to
+your runtimepath (for example `set rtp+=~/turboqs/vim`) or use the
+solidify-lang/solidify copy under `contrib/vim/`.
