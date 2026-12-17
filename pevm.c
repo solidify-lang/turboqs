@@ -30,7 +30,6 @@ static int nlStr;
 
 static void diep(const char *s) { fprintf(stderr, "pevm: %s\n", s); exit(1); }
 static void nb8(unsigned char v) { if (nn + 1 >= (int)sizeof(nat)) diep("code full"); nat[nn++] = v; }
-static void nb16(uint16_t v) { nb8(v & 255); nb8(v >> 8); }
 static void nb32(uint32_t v) { nb8(v & 255); nb8((v >> 8) & 255); nb8((v >> 16) & 255); nb8(v >> 24); }
 static void nb64(uint64_t v) { nb32((uint32_t)v); nb32((uint32_t)(v >> 32)); }
 

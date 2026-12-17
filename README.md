@@ -10,7 +10,7 @@ This repository contains two compilers that share the name:
 ## Build the C compiler
 
 ```sh
-cc -O2 -o turboqs turboqs.c
+gcc -std=c11 -O2 -o turboqs turboqs.c
 ./turboqs hello.sld -o hello.out
 ./turboqs hello.sld -o hello.exe
 ```
@@ -46,7 +46,7 @@ The simulator keeps a complex-amplitude state vector of size 2^n and applies gat
 `vm.c` is a C-only engine: lexer, parser, bytecode compiler, and stack VM.
 
 ```sh
-cc -O2 -o turboqs_vm vm.c
+gcc -std=c11 -O2 -o turboqs_vm vm.c
 ./turboqs_vm hello.sld
 ./turboqs_vm fizz.sld
 ./turboqs_vm fib.sld
@@ -59,7 +59,7 @@ It executes integer and string literals, `let`, unary minus, `+ - * / %`, compar
 `pevm` is a C-only pipeline that compiles Solidify through our own bytecode VM and links a Windows PE32+ executable directly. No assembly and no EVM are involved: instructions are emitted as raw x86-64 machine-code bytes.
 
 ```sh
-cc -O2 -w -o pevm pevm.c
+gcc -std=c11 -O2 -o pevm pevm.c
 ./pevm hello2.sld -o hello2.exe
 ```
 
@@ -79,7 +79,7 @@ Currently supported: integer and string literals, `let`, arithmetic and comparis
 `rvm` is a register-machine version of the bytecode VM. Instead of pushing and popping a value stack, every instruction works directly on 32 virtual registers with three-address operands (`dst = src1 op src2`), a dedicated return register, and argument registers packed into the call instruction so calls never clobber live caller registers.
 
 ```sh
-cc -O2 -o rvm rvm.c
+gcc -std=c11 -O2 -pthread -o rvm rvm.c
 ./rvm fib.sld
 ./rvm fizz.sld
 ```
