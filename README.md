@@ -113,3 +113,10 @@ implement the intrinsics those modules need (`$peek8/$poke8`, `$alloc`,
 `stdtest.sld` (gcd, parse_int, control flow) on both engines. The same
 `vm.c`/`rvm.c` sources are adopted in `solidify-lang/solidify` under `vm/`
 with a `tools/run-vm.sh` helper.
+
+## Setup scripts (no downloads)
+
+`sh setup.sh` on macOS/Linux and `powershell -NoProfile -File setup.ps1`
+on Windows build all four tools with gcc/clang (`-std=c11`) and run smoke
+tests. No Foundry, solc, or Unicorn is used: the VMs execute Solidify
+source directly, `turboqs` emits Mach-O, and `pevm` emits Windows PE.

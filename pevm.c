@@ -174,6 +174,15 @@ static int emit_func(int fidx, int maxSlot, int nlOff) {
         nb8(0x50);
         break;
       }
+      case OP_WRITE: {
+        nb8(0x41); nb8(0x58);                  /* pop r8 = count */
+        nb8(0x5a);                             /* pop rdx = buffer */
+        emit_data_lea(1, 0);                   /* mov rcx,[g_handle] */
+        emit_data_lea(9, 8);                   /* lea r9,[g_written] */
+        emit_iat_call(2,1);                    /* WriteFile */
+        nb8(0x50);                             /* push result */
+        break;
+      }
       case OP_PRINT: emit_write(0, nlOff); break;
       case OP_PRINTLN: emit_write(0, nlOff); emit_write(1, nlOff); break;
       case OP_PRINTINT:
