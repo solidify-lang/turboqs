@@ -22,7 +22,7 @@ if (-not $cc) {
 }
 Write-Host "compiler: $cc"
 
-$flags = @('-std=c11', '-O2', '-Wall', '-Wextra')
+$flags = @('-std=c11', '-O2', '-Wall', '-Wextra', '-s')
 & $cc @flags -o turboqs.exe turboqs.c
 if ($LASTEXITCODE -ne 0) { exit 1 }
 & $cc @flags -o turboqs_vm.exe vm.c

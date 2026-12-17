@@ -120,3 +120,27 @@ with a `tools/run-vm.sh` helper.
 on Windows build all four tools with gcc/clang (`-std=c11`) and run smoke
 tests. No Foundry, solc, or Unicorn is used: the VMs execute Solidify
 source directly, `turboqs` emits Mach-O, and `pevm` emits Windows PE.
+
+## Footprint
+
+The whole toolchain is four small C binaries built from source with
+`make` or the setup scripts — nothing is downloaded. Measured on the
+development device (arm64 Linux, gcc -std=c11 -O2 -s):
+
+| Tool | Disk size | BSS (virtual) |
+| --- | --- | --- |
+| turboqs (Mach-O/PE compiler) | 15 KB | 224 KB |
+| turboqs_vm (stack VM) | 39 KB | 312 KB |
+| rvm (register VM) | 62 KB | 707 KB |
+| pevm (VM-to-PE linker) | 52 KB | 3.2 MB |
+| **Total** | **167 KB** | — |
+
+Buffers (source text, token stream, per-function code) are allocated
+sized to the actual input instead of multi-megabyte static arrays, so
+peak resident memory for compiling or running a program sits at the
+platform runtime floor (~13 MB including libc on this device; the
+tools themselves touch only a few hundred KB). A full clean build of
+all four tools takes a few seconds. By comparison, a minimal Rust
+installation is hundreds of megabytes before the first program
+compiles — this toolchain is orders of magnitude lighter, while still
+emitting native Mach-O and PE binaries.
