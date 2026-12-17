@@ -163,3 +163,22 @@ VM takes about 24 ms. The toolchain itself is 167 KB of stripped
 binaries built from source in seconds; by comparison the Rust package
 on this platform installs 565 MB before the first compile. Incremental
 rebuilds are no-ops when nothing changed.
+
+## Optimizer
+
+Both C VMs share an AST-level optimizer in the parser (`foldExpr`):
+constant folding for literal arithmetic/comparison/bitwise expressions,
+and algebraic identities that keep the non-literal operand (`x + 0`,
+`x * 1`, `x & -1`, `0 + x`, and similar). The register backend adds
+immediate operands (including commutative left-literal forms) and
+strength reduction (`x * 8` and `x << 2` become single shift-immediate
+instructions). Division by a literal zero is left unfolded so it still
+traps at runtime with a diagnostic.
+
+Measured interleaved on the development device (minimum wall time,
+`fib(27)`): register VM about 2.5x faster than the stack VM. It remains
+slower than optimized C (about 4x on this noisy device), which is
+expected for an interpreter: C emits native register code with no
+dispatch, while the VM still fetches and dispatches each instruction.
+The optimizing paths that match native speed are the browser turbo JIT
+and the `pevm` native backend on Windows.
