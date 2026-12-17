@@ -182,3 +182,23 @@ expected for an interpreter: C emits native register code with no
 dispatch, while the VM still fetches and dispatches each instruction.
 The optimizing paths that match native speed are the browser turbo JIT
 and the `pevm` native backend on Windows.
+
+## Comparison with C
+
+Same algorithms, same results, interleaved minimum wall time over 15
+runs on the development device (arm64 Linux, gcc -O2 for C):
+
+| Benchmark | C | Register VM | Stack VM |
+| --- | --- | --- | --- |
+| fib(27) recursion | 8.4 ms | 22.4 ms (2.7x) | 40.8 ms (4.8x) |
+| LCG loop, 2M iterations | 9.2 ms | 65.2 ms (7.1x) | 138.4 ms (15.1x) |
+| Sieve x200 runs | 6.2 ms | 21.2 ms (3.4x) | 28.7 ms (4.6x) |
+
+C wins on raw speed because it compiles to native register code with
+no instruction dispatch; the VMs pay fetch/decode per instruction.
+Where the Solidify toolchain wins is footprint and portability: the
+whole toolchain is 167 KB of stripped binaries built from source with
+nothing downloaded, a program compiles to Mach-O/PE in about 20 ms
+end-to-end, and the same source runs unchanged on any OS through the
+VMs. The browser turbo JIT (Solidify compiled to JavaScript for the
+host JIT) narrows the gap further in that environment.
