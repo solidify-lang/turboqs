@@ -20,9 +20,21 @@ pevm: pevm.c vm.c stdlib_data.h
 test: all typecheck
 	./rvm testsimple.sld
 	./rvm stdtest.sld > /dev/null
-	./turboqs hello.sld -o /tmp/hello.out
-	./pevm hello2.sld -o /tmp/hello2.exe
+	./turboqs_vm extmain.sld > /dev/null
+	./rvm extmain.sld > /dev/null
+	./turboqs hello.sld -o hello.out
+	./pevm hello2.sld -o hello2.exe
 	@echo "all smoke tests passed"
+
+membench: membench.c
+	$(CC) -O2 -o membench membench.c
+
+bench: turboqs_vm rvm membench
+	@for p in bench.sld bench32.sld sieve.sld sorttest.sld systems.sld; do \
+	  echo "== $$p =="; \
+	  ./membench ./turboqs_vm $$p | tail -1 | sed 's/^/  stack VM  /'; \
+	  ./membench ./rvm $$p | tail -1 | sed 's/^/  register VM /'; \
+	done
 
 typecheck: turboqs_vm rvm
 	@fail=0; for f in typecheck/bad_*.sld; do \
@@ -38,4 +50,4 @@ install: all
 clean:
 	rm -f turboqs turboqs_vm rvm pevm
 
-.PHONY: all test typecheck install clean
+.PHONY: all test typecheck membench bench install clean

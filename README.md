@@ -102,6 +102,49 @@ The register VM can execute large recursive calls across cores. Frames and itera
 
 On this development device the process affinity is limited to four little cores, where fine-grained fib parallelism measured neutral (about 0.65 s sequential vs about 0.65-0.68 s parallel for `fib(32)`) because condvar wake-up latency and the shared power budget erase the gain. On unrestricted multicore hardware the same pool scales with core count. Set `RVM_DEBUG_POOL=1` to print spawned/helped task counts.
 
+## Static type checker
+
+Both C VMs run a type checker (`checkProgram` in `vm.c`) after parsing
+and before execution. Annotated code is checked strictly — `let`
+initializers, return values, call arguments (including method receivers
+and enum payloads), struct-literal fields, assignments, `match`
+subjects and variants — and rejections are reported as
+`file:line:col: type error: ...` with a nonzero exit status, so neither
+engine will run an ill-typed program. Checking is deliberately lenient
+where Solidify's model is dynamic: unannotated values are wildcards,
+`str`/`[]byte`/byte pointers interoperate, pointers support integer
+arithmetic, the literal `0` assigns to any pointer, records
+auto-reference to `*Record` parameters, class methods resolve with or
+without an explicit `self`, and `$`-prefixed intrinsic calls are
+unchecked. `typecheck/bad_*.sld` are ten ill-typed programs both VMs
+must reject; `make typecheck` (part of `make test`) verifies them.
+
+## External modules
+
+Besides the embedded `std/` modules, `use` accepts file paths:
+
+```sh
+# extmain.sld
+use "std/io";
+use "extlib.sld";        # relative to the entry file's directory
+```
+
+External modules are expanded at load time, may themselves `use` other
+modules (relative paths resolve against the entry file's directory or
+absolute paths are used as-is), and are deduplicated by resolved path.
+Missing modules fail with `module not found or too large: <path>`.
+See `extmain.sld` / `extlib.sld` / `extsub.sld`.
+
+## Performance and memory
+
+See `BENCH.md` for current measurements (`make bench` reproduces them
+with the bundled `membench` RSS/time harness). Recent wins: compile-time
+local slots replaced per-access linear scans in the stack VM (−14…18%
+on fib, up to 3.8× on statement-heavy code), AST nodes shrank 16×
+(4.4 KB → ~270 B), the register VM reuses dead registers per statement
+(functions of 5000+ statements now compile; previously ~254), and the
+type checker's 1 MB static table became on-demand heap allocation.
+
 ## VM adoption of Solidify stdlib
 
 Both C VMs now expand `use "std/..."` from embedded sources generated from
@@ -129,18 +172,19 @@ development device (arm64 Linux, gcc -std=c11 -O2 -s):
 
 | Tool | Disk size | BSS (virtual) |
 | --- | --- | --- |
-| turboqs (Mach-O/PE compiler) | 15 KB | 224 KB |
-| turboqs_vm (stack VM) | 39 KB | 312 KB |
-| rvm (register VM) | 62 KB | 707 KB |
-| pevm (VM-to-PE linker) | 52 KB | 3.2 MB |
-| **Total** | **167 KB** | — |
+| turboqs (Mach-O/PE compiler) | 14 KB | 224 KB |
+| turboqs_vm (stack VM) | 79 KB | 421 KB |
+| rvm (register VM) | 120 KB | 851 KB |
+| pevm (VM-to-PE linker) | 92 KB | 3.2 MB |
+| **Total** | **305 KB** | — |
 
 Buffers (source text, token stream, per-function code) are allocated
-sized to the actual input instead of multi-megabyte static arrays, so
-peak resident memory for compiling or running a program sits at the
-platform runtime floor (~13 MB including libc on this device; the
-tools themselves touch only a few hundred KB). A full clean build of
-all four tools takes a few seconds. By comparison, a minimal Rust
+sized to the actual input instead of multi-megabyte static arrays, and
+the type checker's scope table is heap-allocated on demand, so peak
+resident memory for a hello-world run is ~3.3 MB including libc on this
+device (the tools themselves touch only a few hundred KB). AST nodes are
+~270 bytes each with growable child lists. A full clean build of all
+four tools takes a few seconds. By comparison, a minimal Rust
 installation is hundreds of megabytes before the first program
 compiles — this toolchain is orders of magnitude lighter, while still
 emitting native Mach-O and PE binaries.
