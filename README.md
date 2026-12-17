@@ -214,3 +214,19 @@ compiles the current file via `compile.sh` with `file:line:col`
 diagnostics in the quickfix list. Add this repo's `vim/` directory to
 your runtimepath (for example `set rtp+=~/turboqs/vim`) or use the
 solidify-lang/solidify copy under `contrib/vim/`.
+
+## Systems features (VM backends)
+
+Both C VMs now parse and run the systems subset of Solidify: record
+and class declarations with fields, `impl` blocks for static method
+dispatch, enums with tagged payloads and exhaustive `match`, pointer
+dereference/address-of (`&var`, `&arr[i]`, `&rec.field`), and static
+globals with an initializer pass. `systems.sld` exercises all of these;
+the stack and register VMs produce identical output. Local addresses in
+the register VM are frame-and-register tagged pointers rather than
+addresses into the slot array, since a `Value` does not fit in one
+8-byte slot.
+
+All four tools (`turboqs`, `turboqs_vm`, `rvm`, `pevm`) compile
+warning-free with `gcc -std=c11 -O2 -Wall -Wextra -Werror` on Linux and
+with MinGW-w64 GCC for Windows x86-64.
