@@ -144,3 +144,22 @@ all four tools takes a few seconds. By comparison, a minimal Rust
 installation is hundreds of megabytes before the first program
 compiles — this toolchain is orders of magnitude lighter, while still
 emitting native Mach-O and PE binaries.
+
+## Compile speed
+
+One-command native compiles (no downloads, no EVM):
+
+```sh
+sh setup.sh                       # build all tools (parallel make)
+sh compile.sh prog.sld            # -> prog.out  (macOS Mach-O)
+sh compile.sh --pe prog.sld       # -> prog.exe  (Windows PE)
+./rvm prog.sld                    # run directly in the register VM
+```
+
+End-to-end latency on the development device (minimum of 30 runs,
+process-startup dominated): compiling `hello_world.sld` to Mach-O or
+PE takes about 20 ms, and running `hello_std.sld` through the register
+VM takes about 24 ms. The toolchain itself is 167 KB of stripped
+binaries built from source in seconds; by comparison the Rust package
+on this platform installs 565 MB before the first compile. Incremental
+rebuilds are no-ops when nothing changed.
