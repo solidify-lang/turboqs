@@ -145,6 +145,30 @@ on fib, up to 3.8× on statement-heavy code), AST nodes shrank 16×
 (functions of 5000+ statements now compile; previously ~254), and the
 type checker's 1 MB static table became on-demand heap allocation.
 
+## Native compiler (`solid.c`)
+
+`solid` is our own cc-style compiler. It reuses the exact VM front end
+(lexer, parser, type checker, stdlib expansion) and lowers the AST
+straight to native machine code — no interpreter, no libc, raw syscalls,
+static executables.
+
+```sh
+gcc -std=c11 -O2 -o solid solid.c
+./solid prog.sld -o prog
+./prog
+```
+
+Current output target: **static AArch64 ELF (Android / Linux arm64)**.
+Verified on-device: 58 tour/example programs produce byte-identical
+output to both VMs — control flow, functions and recursion, strings,
+char/hex literals, `$alloc`/`$peek8`/`$poke8`/`$copy`, file I/O
+(`$open`/`$read`/`$write`/`$close`), `std/io`, `std/str`, `std/math`.
+The entry stub mmaps its own 16 MB bump arena plus a 2 MB stack, so
+generated binaries need nothing from the loader beyond the kernel.
+Unsupported constructs fail with clear `solid: ... not supported natively
+yet` diagnostics; structs/classes/arrays and the x86-64 backends
+(Linux ELF, macOS Mach-O, Windows PE) are the next increment.
+
 ## Memory-safety tooling (Nim)
 
 `tools/leakwatch.nim` — built with `sh tools/build-leakwatch.sh` or

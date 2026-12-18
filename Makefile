@@ -3,7 +3,7 @@ CFLAGS ?= -std=c11 -O2 -Wall -Wextra -s
 PREFIX ?= /usr/local
 DESTDIR ?=
 
-all: turboqs turboqs_vm rvm pevm
+all: turboqs turboqs_vm rvm pevm solid
 
 turboqs: turboqs.c
 	$(CC) $(CFLAGS) -o $@ turboqs.c
@@ -16,6 +16,9 @@ rvm: rvm.c vm.c stdlib_data.h
 
 pevm: pevm.c vm.c stdlib_data.h
 	$(CC) $(CFLAGS) -o $@ pevm.c
+
+solid: solid.c vm.c stdlib_data.h
+	$(CC) $(CFLAGS) -o $@ solid.c
 
 test: all typecheck
 	./rvm testsimple.sld
