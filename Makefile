@@ -29,6 +29,10 @@ test: all typecheck
 membench: membench.c
 	$(CC) -O2 -o membench membench.c
 
+leakcheck:
+	sh tools/build-leakwatch.sh
+	./tools/leakwatch check --suite turboqs
+
 bench: turboqs_vm rvm membench
 	@for p in bench.sld bench32.sld sieve.sld sorttest.sld systems.sld; do \
 	  echo "== $$p =="; \
@@ -50,4 +54,4 @@ install: all
 clean:
 	rm -f turboqs turboqs_vm rvm pevm
 
-.PHONY: all test typecheck membench bench install clean
+.PHONY: all test typecheck membench bench leakcheck install clean

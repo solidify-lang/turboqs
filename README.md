@@ -145,6 +145,18 @@ on fib, up to 3.8× on statement-heavy code), AST nodes shrank 16×
 (functions of 5000+ statements now compile; previously ~254), and the
 type checker's 1 MB static table became on-demand heap allocation.
 
+## Memory-safety tooling (Nim)
+
+`tools/leakwatch.nim` — built with `sh tools/build-leakwatch.sh` or
+`make leakcheck` — is a memory-safety gate written in Nim. It
+canary-tests the host's sanitizer runtime, builds both VM engines with
+ASan/UBSan, runs the suite and the typecheck rejects through them,
+parses every report, and gates the run against `lsan-baseline.txt`: a
+reviewed list of intentional process-lifetime allocation sites. Any
+sanitizer bug or new leak site fails the run. Hosts with an inert
+sanitizer runtime (Termux/Android) automatically fall back to
+UBSan-only mode; the full ASan+LSan leak gate runs in CI.
+
 ## VM adoption of Solidify stdlib
 
 Both C VMs now expand `use "std/..."` from embedded sources generated from
