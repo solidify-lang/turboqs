@@ -157,6 +157,19 @@ sanitizer bug or new leak site fails the run. Hosts with an inert
 sanitizer runtime (Termux/Android) automatically fall back to
 UBSan-only mode; the full ASan+LSan leak gate runs in CI.
 
+## Language coverage (both C VMs)
+
+The complete 100-program tour from the Solidify repository
+(`examples/tour/`) runs byte-identical on `turboqs_vm` and `rvm`:
+`not`/`and`/`or`, `~` complement, character and hexadecimal literals,
+`loop` with `break`/`continue`, `$push`, `$alloc`/`$peek`/`$poke`/
+`$copy`, records, classes with constructors and static methods
+(`Pair.new(...)`, `Math.triple(...)`), enums with payloads and
+exhaustive `match`, pointers, statics, functions returning
+structs/enums/strings, forward and mutual recursion, and external
+modules. `feats.sld` is the in-repo regression test for the newer
+surface area.
+
 ## VM adoption of Solidify stdlib
 
 Both C VMs now expand `use "std/..."` from embedded sources generated from

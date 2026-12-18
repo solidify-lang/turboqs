@@ -12,7 +12,7 @@ usage: leakwatch selftest
     "arith.sld", "testsimple.sld", "fizz.sld", "fib.sld", "fact.sld",
     "hello2.sld", "iftest.sld", "mod.sld", "bench.sld", "stdtest.sld",
     "dyn.sld", "sorttest.sld", "manyargs.sld", "opt.sld", "lcg.sld",
-    "sieve.sld", "systems.sld", "extmain.sld"]
+    "sieve.sld", "systems.sld", "extmain.sld", "feats.sld"]
   solidifySuite = @[
     "examples/hello_world.sld", "examples/hello_std.sld", "examples/fizzbuzz.sld",
     "examples/hello.sld", "examples/systems.sld", "examples/extmain.sld",
