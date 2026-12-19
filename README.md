@@ -92,9 +92,22 @@ Measured on `bench.sld` (recursive `fib(27)`), minimum wall time over 30 interle
 | Stack VM (`turboqs_vm`) | 31.9 ms |
 | Register VM (`rvm`) | 17.3 ms |
 
+The stack VM runs a superinstruction pass after codegen: it fuses
+compare-and-branch sequences (constant or local operands), loop
+iterator steps (`LOAD, ITNEXT, JZ`), compound assigns (`x += y`,
+`x += 1`), and constant stores into single instructions. On
+loop-centric code (tight `while`/`for` accumulators) this makes the
+stack VM up to 2.5x faster than before and now beats the register VM;
+on call-heavy recursion the register VM still leads.
+
 Optimizations in the register backend: immediate operands for `x + lit` / `x - lit` / `x * lit`, fused compare-and-branch superinstructions for `if`/`while` conditions, fused adjusted-argument calls, and fused return operations.
 
-The register VM is about 1.8x faster than our stack VM. It is not faster than optimized C: C compiles the same recursion to native register code with no instruction dispatch at all, which remains the ceiling for any interpreter. Beating C would require compiling to native code (see the `pevm` backend and the browser turbo JIT), not interpreting bytecode faster.
+The register VM is about 1.8x faster than our stack VM on call-heavy
+recursion. It is not faster than optimized C: C compiles the same
+recursion to native register code with no instruction dispatch at all,
+which remains the ceiling for any interpreter. Beating C would require
+compiling to native code (see the `pevm` backend and the browser turbo
+JIT), not interpreting bytecode faster.
 
 ## Parallel execution (`rvm` thread pool)
 

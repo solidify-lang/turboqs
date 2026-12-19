@@ -67,3 +67,24 @@ cc -O2 -o membench membench.c
 - Register VM thread pool parallelizes calls whose first argument is ≥
   `RVM_PAR_MIN` (default tuned for recursion workloads); `RVM_THREADS=1`
   disables it.
+
+## Superinstructions (stack VM)
+
+A post-codegen peephole pass in `turboqs_vm` fuses opcode sequences:
+compare-and-branch with constant or local operands (`LOAD, PUSH/LOAD,
+CMP, JZ` -> one op), loop-iterator steps (`LOAD, ITNEXT, JZ`),
+compound assigns (`LOAD, LOAD/PUSH, BIN, STORE` -> one op), and
+constant stores. The pass is semantics-preserving by construction and
+was verified on the full corpus: 111/111 tour/example programs
+byte-identical on stdout and exit code, suite 19/19, typecheck 10/10.
+
+5M-iteration accumulator loops (Android arm64, best of 3):
+
+| benchmark  | before  | after   | speedup | register VM |
+|------------|--------:|--------:|--------:|------------:|
+| while sum  |  4.76 s |  1.93 s |   2.47x |       2.80 s |
+| for sum    |  3.43 s |  1.79 s |   1.92x |       2.41 s |
+
+The superinstruction stack VM now leads the register VM on loop-centric
+code. Recursion-heavy workloads gain less (CALL/RET dominate): fib(32)
+~15% (367 -> 312 ms), fib(27) ~5% (45.1 -> 43.1 ms), sieve unchanged.
