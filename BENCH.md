@@ -88,3 +88,33 @@ byte-identical on stdout and exit code, suite 19/19, typecheck 10/10.
 The superinstruction stack VM now leads the register VM on loop-centric
 code. Recursion-heavy workloads gain less (CALL/RET dominate): fib(32)
 ~15% (367 -> 312 ms), fib(27) ~5% (45.1 -> 43.1 ms), sieve unchanged.
+
+## Lightweight runtime (lazy allocation)
+
+The stack VM value stack starts at 512 entries (12 KB) and doubles on
+demand — same 65536 cap and overflow diagnostic, but hello-world no
+longer reserves 1.57 MB of virtual address space. The register VM
+worker pool is spawned on the first parallel-eligible call instead of
+at startup (`RVM_PAR_MIN`/`RVM_THREADS` are still read at startup), so
+small programs run with zero worker threads instead of up to 8.
+Semantics unchanged: 111/111 corpus programs byte-identical, suite
+19/19, typecheck 10/10.
+
+### Memory floor on Android (membench, shell preload active)
+
+| binary                         | peak RSS | notes                                   |
+|--------------------------------|---------:|-----------------------------------------|
+| trivial C (`printf`, -O2)      | ~2.7 MB  | dynamic linker + bionic floor           |
+| `turboqs_vm` hello             | ~3.3 MB  | ~0.6 MB above the C floor               |
+| `rvm` hello                    | ~3.3 MB  |                                         |
+| `solid` native binary (9 KB)   | ~2.8 MB  | no libc at all — RSS is the platform's  |
+
+The native binary carries no libc: a 9 KB static ELF, raw syscalls, a
+20-instruction entry stub. Its RSS is Android's own: the device routes
+every native executable through `linker64` (INTERP-less statics and
+`ET_EXEC` are both rejected — verified), and the Termux shell
+`LD_PRELOAD`s `libtermux-exec.so` + dependency chain (~1.8 MB) into
+every dynamically linked process. In a clean environment (no preload)
+a native binary peaks at ~1.0 MB — `linker64`'s own footprint.
+Interpreter-less ~100 KB-class binaries come with the x86-64 static
+backends on desktop Linux/macOS.

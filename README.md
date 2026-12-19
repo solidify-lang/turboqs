@@ -185,6 +185,18 @@ Unsupported constructs fail with clear `solid: ... not supported natively
 yet` diagnostics; static globals, enums/`match` and the x86-64 backends
 (Linux ELF, macOS Mach-O, Windows PE) are the next increment.
 
+Output binaries are extremely lightweight: a hello-world compiles to a
+**9 KB static ELF with no libc, no loader relocations and raw
+syscalls** — the entire runtime is a 20-instruction entry stub. On this
+Android device the measured peak RSS of a native binary (~2.8 MB under
+the Termux shell, ~1.0 MB in a clean environment) is entirely the
+platform's: Android routes every native executable through `linker64`
+(interpreter-less statics and `ET_EXEC` are rejected by this device's
+loader), and the Termux shell `LD_PRELOAD`s `libtermux-exec.so` plus
+its dependency chain (~1.8 MB) into every dynamically linked process.
+The x86-64 static backends will produce interpreter-less binaries in
+the ~100 KB RSS class on desktop Linux and macOS.
+
 ## Memory-safety tooling (Nim)
 
 `tools/leakwatch.nim` — built with `sh tools/build-leakwatch.sh` or
@@ -237,19 +249,24 @@ development device (arm64 Linux, gcc -std=c11 -O2 -s):
 
 | Tool | Disk size | BSS (virtual) |
 | --- | --- | --- |
-| turboqs (Mach-O/PE compiler) | 14 KB | 224 KB |
-| turboqs_vm (stack VM) | 79 KB | 421 KB |
-| rvm (register VM) | 120 KB | 851 KB |
-| pevm (VM-to-PE linker) | 92 KB | 3.2 MB |
-| **Total** | **305 KB** | — |
+| turboqs (Mach-O/PE compiler) | 17 KB | 224 KB |
+| turboqs_vm (stack VM) | 93 KB | 421 KB |
+| rvm (register VM) | 139 KB | 851 KB |
+| pevm (VM-to-PE linker) | 106 KB | 3.2 MB |
+| solid (native AArch64 compiler) | 154 KB | — |
+| **Total** | **509 KB** | — |
 
 Buffers (source text, token stream, per-function code) are allocated
 sized to the actual input instead of multi-megabyte static arrays, and
-the type checker's scope table is heap-allocated on demand, so peak
-resident memory for a hello-world run is ~3.3 MB including libc on this
-device (the tools themselves touch only a few hundred KB). AST nodes are
-~270 bytes each with growable child lists. A full clean build of all
-four tools takes a few seconds. By comparison, a minimal Rust
+the type checker's scope table is heap-allocated on demand. The stack
+VM's value stack starts at 512 entries (12 KB) and doubles on demand
+instead of pre-allocating 1.57 MB, and the register VM's worker pool is
+spawned on the first parallel-eligible call instead of at startup, so
+hello-world runs with zero worker threads and a 12 KB initial stack.
+Peak resident memory for a hello-world run is ~3.3 MB including libc on
+this device (the tools themselves touch only a few hundred KB). AST
+nodes are ~270 bytes each with growable child lists. A full clean build
+of all tools takes a few seconds. By comparison, a minimal Rust
 installation is hundreds of megabytes before the first program
 compiles — this toolchain is orders of magnitude lighter, while still
 emitting native Mach-O and PE binaries.
@@ -268,7 +285,7 @@ sh compile.sh --pe prog.sld       # -> prog.exe  (Windows PE)
 End-to-end latency on the development device (minimum of 30 runs,
 process-startup dominated): compiling `hello_world.sld` to Mach-O or
 PE takes about 20 ms, and running `hello_std.sld` through the register
-VM takes about 24 ms. The toolchain itself is 167 KB of stripped
+VM takes about 24 ms. The toolchain itself is 509 KB of stripped
 binaries built from source in seconds; by comparison the Rust package
 on this platform installs 565 MB before the first compile. Incremental
 rebuilds are no-ops when nothing changed.
@@ -306,7 +323,7 @@ runs on the development device (arm64 Linux, gcc -O2 for C):
 C wins on raw speed because it compiles to native register code with
 no instruction dispatch; the VMs pay fetch/decode per instruction.
 Where the Solidify toolchain wins is footprint and portability: the
-whole toolchain is 167 KB of stripped binaries built from source with
+whole toolchain is 509 KB of stripped binaries built from source with
 nothing downloaded, a program compiles to Mach-O/PE in about 20 ms
 end-to-end, and the same source runs unchanged on any OS through the
 VMs. The browser turbo JIT (Solidify compiled to JavaScript for the

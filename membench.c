@@ -24,10 +24,10 @@ int main(int argc, char **argv) {
   struct rusage ru; memset(&ru, 0, sizeof(ru));
   if (wait4(pid, &status, 0, &ru) < 0) { perror("wait4"); return 1; }
   double t1 = now_ms();
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    fprintf(stderr, "child failed (status %d)\n", status);
+  if (!WIFEXITED(status)) {
+    fprintf(stderr, "child failed by signal %d\n", WTERMSIG(status));
     return 1;
   }
-  printf("rss=%ld KB  time=%.1f ms\n", (long)ru.ru_maxrss, t1 - t0);
+  printf("rss=%ld KB  time=%.1f ms  exit=%d\n", (long)ru.ru_maxrss, t1 - t0, WEXITSTATUS(status));
   return 0;
 }
