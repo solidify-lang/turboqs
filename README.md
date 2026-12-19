@@ -159,14 +159,17 @@ gcc -std=c11 -O2 -o solid solid.c
 ```
 
 Current output target: **static AArch64 ELF (Android / Linux arm64)**.
-Verified on-device: 58 tour/example programs produce byte-identical
-output to both VMs — control flow, functions and recursion, strings,
-char/hex literals, `$alloc`/`$peek8`/`$poke8`/`$copy`, file I/O
+Verified on-device: 111 tour/example programs match both VMs
+byte-for-byte on stdout and exit code — control flow, functions and
+recursion, strings, char/hex literals, structs and classes (literals,
+fields, methods, `*T` pointer receivers), arrays (literals, bounds-
+checked indexing, `lo..hi` slices, for-each, `$push`), pointers
+(`&`/`*`), `$alloc`/`$peek8`/`$poke8`/`$copy`, file I/O
 (`$open`/`$read`/`$write`/`$close`), `std/io`, `std/str`, `std/math`.
 The entry stub mmaps its own 16 MB bump arena plus a 2 MB stack, so
 generated binaries need nothing from the loader beyond the kernel.
 Unsupported constructs fail with clear `solid: ... not supported natively
-yet` diagnostics; structs/classes/arrays and the x86-64 backends
+yet` diagnostics; static globals, enums/`match` and the x86-64 backends
 (Linux ELF, macOS Mach-O, Windows PE) are the next increment.
 
 ## Memory-safety tooling (Nim)
